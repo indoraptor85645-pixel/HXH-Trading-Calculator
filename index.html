@@ -190,6 +190,19 @@
   .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
   .recovery { margin-top: 18px; padding-top: 14px; border-top: 1px solid rgba(255,255,255,.12); }
   .recovery .small-btn { margin-top: 10px; }
+  .badge { display: inline-block; min-width: 1.4em; padding: 0 .4em; margin-left: 4px; border-radius: 999px; background: #ff3b5c; color: #fff; font-size: .75rem; font-weight: 800; line-height: 1.4em; vertical-align: 2px; }
+  .badge[hidden] { display: none; }
+  .rep { color: #7ee787; font-size: .85rem; font-weight: 700; margin-left: 6px; }
+  .chip { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: .8rem; font-weight: 800; }
+  .chip.pending { background: #3a3220; color: #ffd166; }
+  .chip.accepted { background: #16352a; color: #7ee787; }
+  .chip.declined { background: #3a1f26; color: #ff6b81; }
+  .announce { position: relative; background: linear-gradient(90deg,#1b6ef3,#00c2d1); color: #fff; font-weight: 700; border-radius: 14px; padding: 12px 40px 12px 14px; margin: 0 0 16px; line-height: 1.4; }
+  .announce button { position: absolute; right: 8px; top: 8px; background: none; border: 0; color: #fff; font-size: 1.1rem; cursor: pointer; }
+  .popular { font-size: .9rem; color: #b4bcc8; line-height: 1.6; }
+  .popular b { color: #e6edf3; }
+  .inbox-tabs { display: flex; gap: 6px; margin: 6px 0 14px; flex-wrap: wrap; }
+  .inbox-tabs .tab { flex: 1 1 30%; padding: 9px 4px; font-size: .85rem; }
   .switch-link { background: none; border: none; color: #34d3ff; font-weight: 700; cursor: pointer; font-size: .95rem; margin-top: 14px; width: 100%; }
   .rules { color: #b4bcc8; font-size: .9rem; padding-left: 20px; line-height: 1.6; }
 
@@ -266,8 +279,9 @@
   <nav class="tabs">
     <button class="tab active" data-tab="calc" onclick="showTab('calc')">Calculator</button>
     <button class="tab" data-tab="hub" onclick="showTab('hub')">Trading Hub</button>
-    <button class="tab" data-tab="account" onclick="showTab('account')">Account</button>
+    <button class="tab" data-tab="account" onclick="showTab('account')">Account<span class="badge" id="acct-badge" hidden></span></button>
   </nav>
+  <div class="announce" id="announce" hidden><span id="announce-text"></span><button onclick="dismissAnnouncement()" aria-label="Close">✕</button></div>
 
   <!-- ================= CALCULATOR ================= -->
   <section class="page" id="page-calc">
@@ -312,6 +326,8 @@
         <h3>How to find me</h3>
         <label class="f" for="draft-ign">Meta username</label>
         <input type="text" id="draft-ign" maxlength="30" placeholder="Your Meta / Quest username">
+        <label class="f" for="draft-discord">Discord username (optional)</label>
+        <input type="text" id="draft-discord" maxlength="32" placeholder="e.g. drifttidevr" autocapitalize="off" autocomplete="off">
 
         <label class="f" for="draft-tz">Time zone</label>
         <select id="draft-tz"></select>
@@ -400,6 +416,7 @@
         </div>
       </div>
 
+      <div class="panel popular" id="popular" hidden></div>
       <div id="hub-count" class="hint" style="text-align:center;margin-bottom:10px"></div>
       <div id="hub-list"></div>
     </div>
@@ -416,13 +433,36 @@
         <li>No links, phone numbers, emails or other personal info.</li>
         <li>No scamming. Only list things you really have.</li>
         <li>Listings with <span class="rpt-num"></span> reports get hidden automatically.</li>
-        <li>Listings disappear after <span class="days-num"></span> days.</li>
+        <li>Listings disappear after <span class="days-num"></span> days. Tap Bump once a day to keep yours up.</li>
+        <li>Only accept offers you're really going to trade.</li>
         <li>You can have up to <span class="max-num"></span> listings at a time.</li>
       </ul>
     </div>
   </section>
 
   <footer>Fan-made site. Not affiliated with the creators of <span id="footer-game">Hero x Hero</span>.</footer>
+</div>
+
+<!-- Send offer popup -->
+<div class="overlay" id="offer-overlay">
+  <div class="modal" style="max-width:520px">
+    <h3 id="offer-title">Send offer</h3>
+    <p class="hint" id="offer-sub" style="text-align:center"></p>
+    <div class="l-label"><span>What you'll give</span><span id="offer-total"></span></div>
+    <div class="items" id="offer-items"></div>
+    <button class="add-btn" id="offer-add" onclick="addOfferItem()">+ Add item</button>
+    <label class="f" for="offer-ign">Meta username</label>
+    <input type="text" id="offer-ign" maxlength="30" placeholder="So they can find you in game">
+    <label class="f" for="offer-discord">Discord username (optional)</label>
+    <input type="text" id="offer-discord" maxlength="32" autocapitalize="off" autocomplete="off">
+    <p class="hint">Your contact info is only shown to them if they accept.</p>
+    <div class="hint" id="offer-fees" style="text-align:center;margin-top:8px"></div>
+    <div class="msg" id="offer-msg"></div>
+    <div class="row" style="margin-top:14px">
+      <button class="cancel-btn" onclick="closeOffer()">Cancel</button>
+      <button class="add-btn" id="offer-send" onclick="sendOffer()">Send offer</button>
+    </div>
+  </div>
 </div>
 
 <!-- Admin panel (only opens for the admin account) -->
@@ -435,6 +475,8 @@
       <button class="tab" data-atab="users" onclick="adminTab('users')">Users</button>
       <button class="tab" data-atab="banned" onclick="adminTab('banned')">Banned</button>
       <button class="tab" data-atab="prices" onclick="adminTab('prices')">Prices</button>
+      <button class="tab" data-atab="automod" onclick="adminTab('automod')">Automod</button>
+      <button class="tab" data-atab="news" onclick="adminTab('news')">News</button>
     </div>
     <div id="admin-body"></div>
     <div class="row" style="margin-top:16px">
@@ -625,24 +667,29 @@ const LISTING_DAYS = 7;             // listings disappear after this
 const REPORTS_TO_HIDE = 3;          // hidden after this many reports
 // App Check: paste the reCAPTCHA v3 SITE key here (it's public, not a secret). Empty = off.
 const APP_CHECK_SITE_KEY = "";
-const ADMIN_USERNAME = "DriftTideVRYT";  // display name of the owner account (admin access is by account ID, see ADMIN_UIDS)
+const ADMIN_USERNAME = "DriftTideVRYT";  // display name of the owner account (who is admin is set in the database rules)
 const MAX_QUANTITY = 999;            // most of one item per slot
 const POST_COOLDOWN_SECONDS = 60;   // wait between posts
 const NOTE_MAX = 200;               // description length
 
-/* 7) AUTO-MODERATION word lists (lowercase).
-      BLOCK_ANYWHERE: blocked even inside other words or with spaces/symbols ("f.u.c.k").
-      BLOCK_WHOLE:    blocked only as a whole word (so "class" or "grape" are fine).
-      Add more words any time. Keep the list in firestore.rules in sync too. */
-const BLOCK_ANYWHERE = [
-  "fuck","shit","bitch","cunt","pussy","penis","vagina","porn","dildo","whore","slut",
-  "bastard","asshole","horny","onlyfans","nigger","nigga","faggot","retard","tranny",
-  "kike","nazi","hitler","molest","pedo","nude","boob"
-];
-const BLOCK_WHOLE = [
-  "ass","sex","sexy","rape","cock","dick","cum","tit","tits","fag","fags","kys","hoe",
-  "hoes","spic","chink","nsfw","milf","thot","wtf","stfu","damn"
-];
+/* 7) AUTO-MODERATION starting word lists (lowercase).
+      The admin panel's Automod tab can change these any time without a new website file.
+      anywhere: blocked even inside other words ("fuuuck", "f.u.c.k", "fvck", "sh1t")
+      whole:    blocked only as its own word, plus plurals ("ass" yes, "class" no)
+      phrases:  blocked word groups, any spacing ("kill yourself")
+      reserved: usernames can't contain these (stops fake admins) */
+const AUTOMOD_DEFAULTS = {
+  anywhere: ["fuck","fuk","fuq","phuck","shit","bitch","biatch","cunt","pussy","penis","vagina","porn","dildo","whore",
+    "slut","bastard","asshole","onlyfans","nigg","niga","nibba","nigger","faggot","hitler","molest","pedophile","boob",
+    "jizz","clit","blowjob","handjob","gooner","gooning","horny","coochie","bussy","fetish","kinky","wetback","towelhead"],
+  whole: ["ass","sex","sexy","seggs","secks","rape","rapist","cock","dick","cum","coom","coomer","tit","tits","titty","fag",
+    "kys","hoe","spic","chink","gook","coon","beaner","troon","nig","nga","nsfw","milf","thot","wtf","stfu","gtfo","damn",
+    "fk","fck","fking","fkn","fkin","fcking","sht","btch","pedo","nude","nudes","nazi","kike","tranny","retard","retarded",
+    "tard","dumbass","jackass","goon","goons","gooned","goonin","edging","nut","nutted","nutting","kink","thicc","booty",
+    "gyat","gyatt","breed","breeding","daddy","mommy","feet","69","420","rizz","puh","dih","pssy","dck"],
+  phrases: ["kill yourself","kill urself","kill your self","go die","free robux","free vbucks","feet pics","step bro","step sis"],
+  reserved: ["admin","moderator","staff","official","owner","drifttide","kobo","support"]
+};
 
 /* 8) TIME ZONES people can pick when listing */
 const TIME_ZONES = [
@@ -841,6 +888,7 @@ function showTab(name) {
   document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.tab === name));
   document.querySelectorAll(".page").forEach(p => p.hidden = p.id !== "page-" + name);
   if (name === "hub") loadListings();
+  if (name === "account") loadInbox();
   window.scrollTo(0, 0);
 }
 
@@ -1007,26 +1055,80 @@ async function calculate() {
   r.scrollIntoView({ behavior: "smooth" });
 }
 
-/* ---------- auto-moderation ---------- */
-const squash = s => s.replace(/(.)\1{2,}/g, "$1");   // "fuuuck" -> "fuck"
-function leet(t) {
-  return t.toLowerCase()
-    .replace(/0/g, "o").replace(/[1!|]/g, "i").replace(/3/g, "e")
-    .replace(/[4@]/g, "a").replace(/[5$]/g, "s").replace(/7/g, "t");
-}
-function checkText(raw, label) {
-  const t = String(raw || "");
-  if (/(https?:|www\.|discord\.gg|\.(com|net|org|gg|io|xyz|ly|me|co|tk|app)\b)/i.test(t)) return `${label} can't have links.`;
-  if (/\S+@\S+\.\S+/.test(t)) return `${label} can't have email addresses.`;
-  if (/\d{7,}|\d{3}[\s.-]\d{3}[\s.-]\d{4}/.test(t)) return `${label} can't have phone numbers.`;
-  if (/(.)\1{7,}/.test(t)) return `${label} looks like spam.`;
-  const n = leet(t);
-  const words = n.split(/[^a-z]+/).filter(Boolean).map(squash);
-  const joined = squash(n.replace(/[^a-z]/g, ""));
-  if (words.some(w => BLOCK_WHOLE.includes(w)) || BLOCK_ANYWHERE.some(b => joined.includes(b))) {
-    return `${label} has words that aren't allowed. Keep it friendly!`;
+/* ---------- auto-moderation ----------
+   One pattern is built from the word lists. The website uses it for instant warnings,
+   and the database rules use the exact same pattern, so nobody can skip it. */
+let AUTOMOD = { ...AUTOMOD_DEFAULTS };
+let automodRe = null, reservedRe = null;
+const LEET = { a:"a4@", b:"b8", e:"e3", g:"g9", i:"i1!|l", l:"l1|i", o:"o0", s:"s5$z", t:"t7+", u:"uv", z:"z2" };
+const CHUNK = 1500, CHUNKS = 12;  // the database can only check smaller patterns, so the list is split into up to 12 parts
+const SEP = "[^a-z0-9]";
+const cls = ch => LEET[ch] ? "[" + LEET[ch] + "]" : (/[a-z0-9]/.test(ch) ? ch : "");
+const cleanWord = w => String(w || "").toLowerCase().replace(/[^a-z0-9 ]/g, "").trim();
+function buildPatterns(cfg) {
+  const parts = [];
+  const words = list => [...new Set((list || []).map(cleanWord).filter(w => w.length >= 2))];
+  for (const w of words(cfg.anywhere)) {
+    const ch = [...w.replace(/ /g, "")];
+    parts.push(ch.map(c => cls(c) + "+").join(""));                                   // f+u+c+k+
+    if (ch.length >= 3) parts.push("(^|" + SEP + ")" + ch.map(cls).join(SEP + "+") + "(" + SEP + "|$)");  // f u c k
   }
+  for (const w of words(cfg.whole)) {
+    const ch = [...w.replace(/ /g, "")];
+    parts.push("(^|" + SEP + ")" + ch.map(c => cls(c) + "+").join("") + "(e?s|z)?(" + SEP + "|$)");
+    if (ch.length >= 3) parts.push("(^|" + SEP + ")" + ch.map(cls).join(SEP + "+") + "(" + SEP + "|$)");
+  }
+  for (const ph of words(cfg.phrases)) {
+    parts.push("(^|" + SEP + ")" + ph.split(/ +/).map(w => [...w].map(c => cls(c) + "+").join("")).join(SEP + "+") + "(" + SEP + "|$)");
+  }
+  // usernames can't contain reserved words, or any blocked word of 4+ letters, even squished inside the name
+  const nameWords = [...words(cfg.reserved), ...words(cfg.whole).filter(w => w.length >= 4)];
+  const res = [];
+  for (const w of nameWords) {
+    const part = [...w.replace(/ /g, "")].map(c => cls(c) + "+").join("");
+    if ((res.join("|") + "|" + part).length > CHUNK * 2) break;
+    res.push(part);
+  }
+  const chunks = [""];
+  for (const part of parts) {
+    const cur = chunks[chunks.length - 1];
+    if (cur && cur.length + part.length + 1 > CHUNK) chunks.push(part);
+    else chunks[chunks.length - 1] = cur ? cur + "|" + part : part;
+  }
+  const out = { reservedPattern: res.length ? res.join("|") : "x^", tooMany: chunks.length > CHUNKS };
+  for (let i = 0; i < CHUNKS; i++) out["p" + (i + 1)] = chunks[i] || "x^";
+  return out;
+}
+const patternsOf = pats => Array.from({ length: CHUNKS }, (_, i) => pats["p" + (i + 1)] || "x^");
+function useAutomod(cfg, pats) {
+  AUTOMOD = { ...AUTOMOD_DEFAULTS, ...cfg };
+  const p = pats || buildPatterns(AUTOMOD);
+  try { automodRe = new RegExp(patternsOf(p).join("|")); reservedRe = new RegExp(p.reservedPattern); }
+  catch (e) { console.warn("automod pattern", e); const d = buildPatterns(AUTOMOD_DEFAULTS); automodRe = new RegExp(patternsOf(d).join("|")); reservedRe = new RegExp(d.reservedPattern); }
+}
+useAutomod({});
+async function loadAutomod() {
+  try {
+    const d = await fb.F.getDoc(fb.F.doc(fb.db, "config", "automod"));
+    if (d.exists() && d.data().p1) { const v = d.data(); useAutomod(v, v); }
+  } catch (e) { console.warn("automod load", e); }
+}
+const LINK_RE = /(https?:|www[.]|discord[.]gg|[.](com|net|org|gg|io|xyz|ly|me|co|tk|app)([^a-z]|$))/;
+const EMAIL_RE = /[^ @]+@[^ @]+[.][a-z]/;
+const PHONE_RE = /[0-9]{7,}|[0-9]{3}[ .-][0-9]{3}[ .-][0-9]{4}/;
+const HIDDEN_RE = /[​-‍⁠﻿]/;
+function checkText(raw, label) {
+  const t = String(raw || "").toLowerCase();
+  if (LINK_RE.test(t)) return `${label} can't have links.`;
+  if (EMAIL_RE.test(t)) return `${label} can't have email addresses.`;
+  if (PHONE_RE.test(t)) return `${label} can't have phone numbers.`;
+  if (HIDDEN_RE.test(t)) return `${label} has hidden characters. Please retype it.`;
+  if (/(.)\1{7,}/.test(t)) return `${label} looks like spam.`;
+  if (automodRe.test(t)) return `${label} has words that aren't allowed. Keep it friendly!`;
   return "";
+}
+function checkUsername(name) {
+  return checkText(name, "Username") || (reservedRe.test(name.toLowerCase()) ? "That username isn't allowed. Pick a different one." : "");
 }
 
 /* ---------- Firebase ---------- */
@@ -1055,6 +1157,8 @@ async function initFirebase() {
       } catch (e) { console.warn("App Check", e); }
     }
     fb = { auth: authM.getAuth(app), db: fsM.getFirestore(app), A: authM, F: fsM };
+    loadAutomod();
+    loadAnnouncement();
     authM.onAuthStateChanged(fb.auth, async user => {
       if (user) {
         let name = currentUser?.uid === user.uid ? currentUser.name : null;
@@ -1066,8 +1170,13 @@ async function initFirebase() {
         }
         currentUser = { uid: user.uid, name: name || "Player" };
         if (name) claimUsername(user.uid, name);
+        checkAdmin(user.uid);
+        loadInbox(true);
       } else {
         currentUser = null;
+        adminUid = null;
+        inbox = emptyInbox();
+        updateBadge();
       }
       renderAccount();
       renderHubControls();
@@ -1145,9 +1254,17 @@ const hasRealEmail = u => !!(u?.email && !u.email.endsWith("@example.com"));
 // Reports are private. Listings only show a count (old listings may still have reportedBy).
 const reportsOf = l => Math.max(l.reportCount || 0, (l.reportedBy || []).length);
 const myReports = (() => { try { return new Set(JSON.parse(localStorage.getItem("hxh-reported") || "[]")); } catch (e) { return new Set(); } })();
-// Admin is checked by account ID (can't be faked by picking a name). The database rules check the same IDs.
-const ADMIN_UIDS = ["25tYwN9XSidEEOPfejObEUQp7o42", "TZdkLiCH2Hgo7oypacq43xDK1UF3"];  // real site, test site
-const isAdmin = () => !!(fb && fb.auth.currentUser && ADMIN_UIDS.includes(fb.auth.currentUser.uid));
+// Admin is decided by the database rules only. The site asks the database
+// "can I read the reports list?" and only the admin account gets a yes.
+// So changing who is admin only needs a rules change, never a new website file.
+let adminUid = null;
+async function checkAdmin(uid) {
+  try {
+    await fb.F.getDocs(fb.F.query(fb.F.collection(fb.db, "reports"), fb.F.limit(1)));
+    if (fb.auth.currentUser?.uid === uid) adminUid = uid;
+  } catch (e) { if (adminUid === uid) adminUid = null; }
+}
+const isAdmin = () => !!(fb && fb.auth.currentUser && adminUid === fb.auth.currentUser.uid);
 
 
 function friendlyError(e) {
@@ -1158,6 +1275,7 @@ function friendlyError(e) {
   if (c.includes("requires-recent-login")) return "Please log out, log back in, and try again.";
   if (c.includes("email-already") || c.includes("credential-already")) return "That email is already used by another account.";
   if (c.includes("password-does-not-meet")) return "Password needs at least 8 characters.";
+  if (c.includes("not-found")) return "That account wasn't found.";
   if (c.includes("weak-password")) return "Password needs at least 8 characters.";
   if (c.includes("too-many-requests")) return "Too many tries. Wait a bit and try again.";
   if (c.includes("permission-denied")) return "That wasn't allowed. It may have blocked words or break a rule.";
@@ -1174,16 +1292,25 @@ function renderAccount() {
   if (currentUser) {
     const mine = listings.filter(l => l.ownerId === currentUser.uid);
     box.innerHTML = `
+      <div id="inbox-box"></div>
       <div class="panel">
         <h2>MY ACCOUNT</h2>
         <p style="text-align:center;font-size:1.1rem">Logged in as <b style="color:#ff7af0">${esc(currentUser.name)}</b></p>
         <p class="hint" style="text-align:center">${mine.length} / ${MAX_ACTIVE_LISTINGS} active listings</p>
         ${recoveryHTML()}
+        <div class="recovery">
+          <label class="f" for="new-name">Change username</label>
+          <input type="text" id="new-name" maxlength="16" placeholder="4–16 letters, numbers or _">
+          <p class="hint">You can change it once a week. Your listings update too.</p>
+          <button class="small-btn go" id="rename-btn" onclick="changeMyName()">Change username</button>
+          <div class="msg" id="rename-msg"></div>
+        </div>
         <div class="l-actions" style="justify-content:center">
           <button class="small-btn go" onclick="showTab('hub')">Go to Trading Hub</button>
           <button class="small-btn danger" onclick="logOut()">Log out</button>
         </div>
       </div>`;
+    renderInbox();
     return;
   }
   const signup = accountMode === "signup";
@@ -1191,7 +1318,7 @@ function renderAccount() {
     <div class="panel">
       <h2>${signup ? "CREATE ACCOUNT" : "LOG IN"}</h2>
       <label class="f" for="acc-name">${signup ? "Username" : "Username or recovery email"}</label>
-      <input type="text" id="acc-name" maxlength="${signup ? 16 : 100}" autocomplete="username" placeholder="3–16 letters, numbers or _">
+      <input type="text" id="acc-name" maxlength="${signup ? 16 : 100}" autocomplete="username" placeholder="${signup ? "4–16 letters, numbers or _" : ""}">
       <label class="f" for="acc-pw">Password</label>
       <input type="password" id="acc-pw" autocomplete="${signup ? "new-password" : "current-password"}" placeholder="${signup ? "At least 8 characters" : ""}">
       ${signup ? `
@@ -1209,6 +1336,366 @@ function renderAccount() {
     </div>`;
 }
 
+/* ---------- inbox: offers, ratings, wishlist ---------- */
+const emptyInbox = () => ({ received: [], sent: [], reviewed: new Set(), wishlist: [], loaded: false });
+let inbox = emptyInbox();
+let inboxTab = "received";
+let inboxLoading = null;
+const OFFER_STATUS = { pending: "Waiting", accepted: "Accepted", declined: "Declined" };
+const liveTime = l => (l.bumpedAt?.toMillis ? l.bumpedAt.toMillis() : l.createdAt?.toMillis ? l.createdAt.toMillis() : 0);
+
+async function loadInbox(force) {
+  if (!fb || !currentUser) return;
+  if (inboxLoading) return inboxLoading;
+  if (!force && inbox.loaded && Date.now() - inbox.loaded < 20000) { renderInbox(); return; }
+  const F = fb.F, uid = currentUser.uid;
+  inboxLoading = (async () => {
+    try {
+      const q = (field) => F.getDocs(F.query(F.collection(fb.db, "offers"), F.where(field, "==", uid), F.limit(100)));
+      const [rec, sent, revs, wish] = await Promise.all([
+        q("toUid"), q("fromUid"),
+        F.getDocs(F.query(F.collection(fb.db, "reviews"), F.where("from", "==", uid), F.limit(200))).catch(() => ({ docs: [] })),
+        F.getDoc(F.doc(fb.db, "wishlists", uid)).catch(() => null)
+      ]);
+      const byNew = (a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0);
+      inbox.received = rec.docs.map(d => ({ id: d.id, ...d.data() })).sort(byNew);
+      inbox.sent = sent.docs.map(d => ({ id: d.id, ...d.data() })).sort(byNew);
+      inbox.reviewed = new Set(revs.docs.map(d => d.data().offerId));
+      inbox.wishlist = wish?.exists() ? (wish.data().items || []) : [];
+      inbox.loaded = Date.now();
+      ensureReps([...inbox.received.map(o => o.fromUid), ...inbox.sent.map(o => o.toUid)]);
+      ensurePrices([...inbox.received, ...inbox.sent].flatMap(o => cleanItems(o.items || [])));
+      if (!listings.length) loadListings();
+    } catch (e) { console.warn("inbox", e); }
+    inboxLoading = null;
+    updateBadge();
+    renderInbox();
+    if (!$("page-hub").hidden) renderListings();
+  })();
+  return inboxLoading;
+}
+setInterval(() => { if (currentUser && !document.hidden) loadInbox(true); }, 90000);
+
+const needsRating = o => o.status === "accepted" && !inbox.reviewed.has(o.id);
+const wishMatches = () => !currentUser ? [] : listings.filter(l => l.ownerId !== currentUser.uid && l.offering.some(it => inbox.wishlist.some(w => wishHit(w, it))));
+const wishHit = (w, it) => w.cat === it.cat && w.name === it.name && (!w.rarity || w.rarity === it.rarity);
+function updateBadge() {
+  const b = $("acct-badge");
+  if (!currentUser) { b.hidden = true; return; }
+  const n = inbox.received.filter(o => o.status === "pending").length
+          + [...inbox.received, ...inbox.sent].filter(needsRating).length
+          + (inbox.wishlist.length ? wishMatches().length : 0);
+  b.textContent = n > 99 ? "99+" : n;
+  b.hidden = !n;
+}
+
+function renderInbox() {
+  const box = $("inbox-box");
+  if (!box || !currentUser) return;
+  const pend = inbox.received.filter(o => o.status === "pending").length;
+  const rate = [...inbox.received, ...inbox.sent].filter(needsRating).length;
+  const matches = wishMatches();
+  const tab = (id, label, n) => `<button class="tab ${inboxTab === id ? "active" : ""}" onclick="inboxTab='${id}';renderInbox()">${label}${n ? `<span class="badge">${n}</span>` : ""}</button>`;
+  box.innerHTML = `
+    <div class="panel">
+      <h2>INBOX</h2>
+      <div class="inbox-tabs">
+        ${tab("received", "Offers for you", pend + inbox.received.filter(needsRating).length)}
+        ${tab("sent", "Your offers", inbox.sent.filter(needsRating).length)}
+        ${tab("wishlist", "Wishlist", matches.length)}
+      </div>
+      <div id="inbox-list">${inbox.loaded ? "" : `<div class="empty">Loading…</div>`}</div>
+    </div>`;
+  if (!inbox.loaded) return;
+  const list = $("inbox-list");
+  if (inboxTab === "wishlist") return renderWishlist(list, matches);
+  const items = inboxTab === "received"
+    ? inbox.received.filter(o => o.status !== "declined")
+    : inbox.sent;
+  if (!items.length) {
+    list.innerHTML = `<div class="empty">${inboxTab === "received" ? "No offers yet. Post a listing in the Trading Hub!" : "You haven't sent any offers. Tap Send offer on a listing."}</div>`;
+    return;
+  }
+  items.forEach(o => list.appendChild(offerCard(o, inboxTab === "received")));
+}
+
+function offerCard(o, received) {
+  const its = cleanItems(o.items || []);
+  const listing = listings.find(l => l.id === o.listingId);
+  const otherName = received ? o.fromName : o.toName;
+  const otherUid = received ? o.fromUid : o.toUid;
+  const card = document.createElement("div");
+  card.className = "listing";
+  let feeLine = "";
+  if (listing) {
+    const give = totalTax(its), get = totalTax(listing.offering);
+    if (give != null && get != null) {
+      const f = received ? tradeFees(get, give) : tradeFees(give, get);
+      feeLine = `<div class="l-ign">💰 You'd pay ${coin(f.youPay)} · they'd pay ${coin(f.theyPay)}${f.status === "unequal" ? " · ⚠️ unequal" : ""}</div>`;
+    }
+  }
+  const contact = received
+    ? (o.status === "accepted" ? `<div class="l-ign">🎮 Meta: <b>${esc(o.ign)}</b>${o.discord ? `<br>💬 Discord: <b>${esc(o.discord)}</b>` : ""}</div>` : "")
+    : (o.status === "accepted" ? `<div class="l-ign">🎮 Meta: <b>${esc(o.toIgn || "—")}</b>${o.toDiscord ? `<br>💬 Discord: <b>${esc(o.toDiscord)}</b>` : ""}</div>` : "");
+  card.innerHTML = `
+    <div class="l-head">
+      <span class="l-user">${received ? "From " : "To "}${esc(otherName)}${repHTML(otherUid)}</span>
+      <span class="l-ago">${o.createdAt?.toMillis ? timeAgo(o.createdAt.toMillis()) : ""}</span>
+    </div>
+    <div class="l-ign"><span class="chip ${o.status}">${OFFER_STATUS[o.status] || o.status}</span>
+      ${listing ? "" : `<span style="color:#7b8594"> · listing ended</span>`}</div>
+    <div class="l-label"><span>${received ? "They give you" : "You give"}</span><span>${coin(totalTax(its))}</span></div>
+    <div class="items o-give"></div>
+    ${listing ? `<div class="l-label"><span>${received ? "For your listing" : "For their listing"}</span><span>${coin(totalTax(listing.offering))}</span></div><div class="items o-for"></div>` : ""}
+    ${feeLine}${contact}
+    <div class="l-actions"></div>`;
+  renderItems(card.querySelector(".o-give"), its, null, "");
+  if (listing) renderItems(card.querySelector(".o-for"), listing.offering, null, "");
+  const a = card.querySelector(".l-actions");
+  const btn = (text, cls, fn) => { const b = document.createElement("button"); b.className = "small-btn " + cls; b.textContent = text; b.onclick = fn; a.appendChild(b); };
+  if (received && o.status === "pending") {
+    btn("Accept", "go", () => respondOffer(o, true));
+    btn("Decline", "danger", () => respondOffer(o, false));
+  }
+  if (needsRating(o)) btn("👍 Good trade", "go", () => rateTrade(o));
+  if (received && o.status === "accepted" && listing && listing.ownerId === currentUser.uid) btn("✅ Mark listing as traded", "", () => markTraded(listing.id));
+  if (!received && o.status !== "accepted") btn(o.status === "pending" ? "Cancel offer" : "Remove", "danger", () => cancelOffer(o));
+  return card;
+}
+
+async function respondOffer(o, accept) {
+  if (accept && !confirm(`Accept ${o.fromName}'s offer? You'll both see each other's Meta and Discord names.`)) return;
+  try {
+    const F = fb.F;
+    const upd = { status: accept ? "accepted" : "declined", respondedAt: F.serverTimestamp() };
+    if (accept) {
+      let l = listings.find(x => x.id === o.listingId);
+      if (!l) { const d = await F.getDoc(F.doc(fb.db, "listings", o.listingId)); l = d.exists() ? d.data() : null; }
+      if (!l) throw { code: "not-found" };
+      upd.toIgn = l.ign || ""; upd.toDiscord = l.discord || "";
+    }
+    await F.updateDoc(F.doc(fb.db, "offers", o.id), upd);
+    Object.assign(o, upd, { respondedAt: { toMillis: () => Date.now() } });
+    updateBadge(); renderInbox();
+  } catch (e) { console.error(e); alert("Couldn't do that. " + friendlyError(e)); }
+}
+
+async function cancelOffer(o) {
+  if (o.status === "pending" && !confirm("Cancel this offer?")) return;
+  try {
+    await fb.F.deleteDoc(fb.F.doc(fb.db, "offers", o.id));
+    inbox.sent = inbox.sent.filter(x => x.id !== o.id);
+    updateBadge(); renderInbox(); renderListings();
+  } catch (e) { alert(friendlyError(e)); }
+}
+
+async function rateTrade(o) {
+  const other = o.fromUid === currentUser.uid ? o.toUid : o.fromUid;
+  try {
+    const F = fb.F, rid = o.id + "_" + currentUser.uid;
+    const batch = F.writeBatch(fb.db);
+    batch.set(F.doc(fb.db, "reviews", rid), { offerId: o.id, from: currentUser.uid, to: other, at: F.serverTimestamp() });
+    batch.set(F.doc(fb.db, "reps", other), { good: F.increment(1), lastReview: rid }, { merge: true });
+    await batch.commit();
+    inbox.reviewed.add(o.id);
+    repCache.set(other, (repCache.get(other) || 0) + 1);
+    updateBadge(); renderInbox();
+  } catch (e) {
+    if ((e?.code || "").includes("permission-denied")) { inbox.reviewed.add(o.id); updateBadge(); renderInbox(); return; }
+    alert(friendlyError(e));
+  }
+}
+
+/* trader reputation (👍 count), public */
+const repCache = new Map();
+const repWaiting = new Set();
+let repRerender = null;
+const repHTML = uid => repCache.get(uid) ? `<span class="rep">👍 ${repCache.get(uid)}</span>` : "";
+function ensureReps(uids) {
+  if (!fb) return;
+  const need = [...new Set(uids)].filter(u => u && !repCache.has(u) && !repWaiting.has(u));
+  if (!need.length) return;
+  need.forEach(u => repWaiting.add(u));
+  Promise.all(need.map(u => fb.F.getDoc(fb.F.doc(fb.db, "reps", u))
+    .then(d => repCache.set(u, d.exists() ? (d.data().good || 0) : 0))
+    .catch(() => repCache.set(u, 0))
+    .finally(() => repWaiting.delete(u))))
+  .then(() => {
+    clearTimeout(repRerender);
+    repRerender = setTimeout(() => { if (!$("page-hub").hidden) renderListings(); renderInbox(); }, 50);
+  });
+}
+
+/* wishlist */
+function renderWishlist(list, matches) {
+  list.innerHTML = `
+    <p class="hint" style="margin-bottom:10px">Add things you're looking for. When someone lists one, it shows up here and you get a badge.</p>
+    <div class="items" id="wish-items"></div>
+    <button class="add-btn" style="margin-top:10px" onclick="addWish()">+ Add to wishlist</button>
+    <h3 style="margin-top:18px">Matches in the Trading Hub</h3>
+    <div id="wish-matches"></div>`;
+  const shown = inbox.wishlist.map(w => {
+    const c = CATEGORIES[w.cat] || {};
+    const x = { cat: w.cat, name: w.name };
+    if (c.rarities) x.rarity = w.rarity;
+    if (c.types) x.type = TYPES[w.type] ? w.type : Object.keys(TYPES)[0];
+    if (c.levels) x.level = MIN_LEVEL;
+    if (c.quantity) x.qty = 1;
+    return x;
+  });
+  renderItems($("wish-items"), shown, i => saveWishlist(inbox.wishlist.filter((_, j) => j !== i)), "Nothing on your wishlist yet");
+  const m = $("wish-matches");
+  if (!matches.length) { m.innerHTML = `<div class="empty">${inbox.wishlist.length ? "No matches right now" : "Add something first"}</div>`; return; }
+  matches.forEach(l => {
+    const row = document.createElement("div");
+    row.className = "item";
+    const hit = l.offering.find(it => inbox.wishlist.some(w => wishHit(w, it)));
+    row.innerHTML = itemHTML(hit) + `<div class="text" style="margin-left:auto;text-align:right"><div class="name">${esc(l.ownerName)}</div></div>`;
+    row.style.cursor = "pointer";
+    row.onclick = () => { $("f-search").value = l.ownerName; showTab("hub"); renderListings(); };
+    m.appendChild(row);
+  });
+}
+function addWish() {
+  if (inbox.wishlist.length >= 20) return alert("Your wishlist is full (20 max).");
+  openPicker("Add to wishlist", it => {
+    const w = { cat: it.cat, name: it.name };
+    if (CATEGORIES[it.cat]?.rarities) w.rarity = it.rarity;
+    if (CATEGORIES[it.cat]?.types) w.type = it.type;
+    if (inbox.wishlist.some(x => x.cat === w.cat && x.name === w.name && x.rarity === w.rarity)) return;
+    saveWishlist([...inbox.wishlist, w]);
+  });
+}
+async function saveWishlist(items) {
+  try {
+    await fb.F.setDoc(fb.F.doc(fb.db, "wishlists", currentUser.uid), { items });
+    inbox.wishlist = items;
+    updateBadge(); renderInbox();
+  } catch (e) { alert(friendlyError(e)); }
+}
+
+/* ---------- send offer popup ---------- */
+const offerDraft = { listing: null, items: [] };
+function openOffer(l) {
+  offerDraft.listing = l; offerDraft.items = [];
+  let c = {};
+  try { c = JSON.parse(localStorage.getItem("hxh-contact") || "{}"); } catch (e) {}
+  $("offer-ign").value = c.ign || "";
+  $("offer-discord").value = c.discord || "";
+  $("offer-title").textContent = `Offer to ${l.ownerName}`;
+  $("offer-sub").textContent = "Pick what you'd give for their listing.";
+  $("offer-msg").textContent = "";
+  $("offer-send").disabled = false;
+  renderOfferDraft();
+  $("offer-overlay").classList.add("open");
+}
+function closeOffer() { $("offer-overlay").classList.remove("open"); }
+function addOfferItem() {
+  if (offerDraft.items.length >= MAX_PER_SIDE) return;
+  openPicker("Add to your offer", it => { offerDraft.items.push(it); renderOfferDraft(); });
+}
+async function renderOfferDraft() {
+  renderItems($("offer-items"), offerDraft.items, i => { offerDraft.items.splice(i, 1); renderOfferDraft(); }, "Add what you'll give");
+  $("offer-add").hidden = offerDraft.items.length >= MAX_PER_SIDE;
+  $("offer-total").innerHTML = coin(totalTax(offerDraft.items));
+  const l = offerDraft.listing;
+  if (!offerDraft.items.length) { $("offer-fees").innerHTML = ""; return; }
+  await ensurePrices([...offerDraft.items, ...l.offering]);
+  const give = totalTax(offerDraft.items), get = totalTax(l.offering);
+  $("offer-total").innerHTML = coin(give);
+  if (give == null || get == null) return;
+  const f = tradeFees(give, get);
+  $("offer-fees").innerHTML = `${f.status === "unequal" ? "⚠️ Unequal trade · " : f.status === "discount" ? "🎉 40% fee discount · " : ""}You'd pay ${coin(f.youPay)} · they'd pay ${coin(f.theyPay)}`;
+}
+async function sendOffer() {
+  const m = (t, ok) => { $("offer-msg").textContent = t; $("offer-msg").className = "msg " + (ok ? "ok" : "err"); };
+  const l = offerDraft.listing;
+  const ign = $("offer-ign").value.trim();
+  const discord = $("offer-discord").value.trim().replace(/^@/, "").toLowerCase();
+  if (!offerDraft.items.length) return m("Add at least one item.");
+  if (!ign) return m("Add your Meta username.");
+  if (discord && !/^[a-z0-9_.]{2,32}$/.test(discord)) return m("Discord username can only have letters, numbers, _ and .");
+  const bad = checkText(ign, "Meta username") || (discord ? checkText(discord.replace(/[._]/g, " "), "Discord username") : "");
+  if (bad) return m(bad);
+  $("offer-send").disabled = true;
+  try {
+    const F = fb.F;
+    const offer = {
+      listingId: l.id, toUid: l.ownerId, toName: l.ownerName,
+      fromUid: currentUser.uid, fromName: currentUser.name,
+      items: cleanItems(offerDraft.items), ign, discord,
+      status: "pending", createdAt: F.serverTimestamp()
+    };
+    await F.setDoc(F.doc(fb.db, "offers", l.id + "_" + currentUser.uid), offer);
+    try { localStorage.setItem("hxh-contact", JSON.stringify({ ign, discord })); } catch (e) {}
+    inbox.sent.unshift({ id: l.id + "_" + currentUser.uid, ...offer, createdAt: { toMillis: () => Date.now() } });
+    m("Offer sent! You'll see their answer in Account → Inbox.", true);
+    renderListings();
+    setTimeout(closeOffer, 1200);
+  } catch (e) {
+    console.error(e);
+    m((e?.code || "").includes("permission-denied")
+      ? "Couldn't send. You may have already sent an offer on this listing, or the listing ended."
+      : friendlyError(e));
+    $("offer-send").disabled = false;
+  }
+}
+
+/* ---------- listing owner actions ---------- */
+async function markTraded(id) {
+  if (!confirm("Mark this listing as traded? It will be removed from the hub.")) return;
+  try {
+    await fb.F.updateDoc(fb.F.doc(fb.db, "listings", id), {
+      deleted: true, traded: true, deletedBy: currentUser.uid, deletedAt: fb.F.serverTimestamp()
+    });
+    listings = listings.filter(l => l.id !== id);
+    renderListings(); renderHubControls(); renderAccount();
+  } catch (e) { alert(friendlyError(e)); }
+}
+async function bumpListing(id) {
+  try {
+    await fb.F.updateDoc(fb.F.doc(fb.db, "listings", id), { bumpedAt: fb.F.serverTimestamp() });
+    const l = listings.find(x => x.id === id);
+    if (l) l.bumpedAt = { toMillis: () => Date.now() };
+    listings.sort((a, b) => liveTime(b) - liveTime(a));
+    renderListings();
+  } catch (e) { alert("You can bump once a day. " + friendlyError(e)); }
+}
+
+/* ---------- popular items in the hub ---------- */
+function renderPopular() {
+  const box = $("popular");
+  if (!listings.length) { box.hidden = true; return; }
+  const top = key => {
+    const counts = new Map();
+    listings.forEach(l => new Set(l[key].map(it => (CATEGORIES[it.cat]?.rarities ? it.rarity + " " : "") + it.name)).forEach(n => counts.set(n, (counts.get(n) || 0) + 1)));
+    return [...counts].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([n, c]) => `${esc(n)} <span style="color:#7b8594">(${c})</span>`).join(" · ");
+  };
+  const off = top("offering"), want = top("wanting");
+  box.innerHTML = `<b>🔥 Popular right now</b><br>Most offered: ${off || "—"}<br>Most wanted: ${want || "—"}`;
+  box.hidden = false;
+}
+
+/* ---------- announcement banner ---------- */
+let announceText = "";
+async function loadAnnouncement() {
+  try {
+    const d = await fb.F.getDoc(fb.F.doc(fb.db, "config", "announcement"));
+    announceText = d.exists() ? String(d.data().text || "") : "";
+  } catch (e) { announceText = ""; }
+  showAnnouncement();
+}
+function showAnnouncement() {
+  let dismissed = "";
+  try { dismissed = localStorage.getItem("hxh-dismissed-news") || ""; } catch (e) {}
+  $("announce-text").textContent = announceText;
+  $("announce").hidden = !announceText || dismissed === announceText;
+}
+function dismissAnnouncement() {
+  try { localStorage.setItem("hxh-dismissed-news", announceText); } catch (e) {}
+  $("announce").hidden = true;
+}
+
 function accMsg(text, ok) {
   const m = $("acc-msg");
   if (m) { m.textContent = text; m.className = "msg " + (ok ? "ok" : "err"); }
@@ -1217,8 +1704,8 @@ function accMsg(text, ok) {
 async function signUp() {
   const name = $("acc-name").value.trim();
   const pw = $("acc-pw").value, pw2 = $("acc-pw2").value;
-  if (!/^[A-Za-z0-9_]{3,16}$/.test(name)) return accMsg("Username must be 3–16 letters, numbers or _.");
-  const bad = checkText(name, "Username");
+  if (!/^[A-Za-z0-9_]{4,16}$/.test(name)) return accMsg("Username must be 4–16 letters, numbers or _.");
+  const bad = checkUsername(name);
   if (bad) return accMsg(bad);
   if (pw.length < 8) return accMsg("Password needs at least 8 characters.");
   if (pw !== pw2) return accMsg("Passwords don't match.");
@@ -1230,8 +1717,9 @@ async function signUp() {
     const cred = await fb.A.createUserWithEmailAndPassword(fb.auth, usernameToEmail(name), pw);
     try {
       const batch = fb.F.writeBatch(fb.db);
-      batch.set(fb.F.doc(fb.db, "users", cred.user.uid), { name, createdAt: fb.F.serverTimestamp() });
-      batch.set(fb.F.doc(fb.db, "usernames", name.toLowerCase()), { uid: cred.user.uid });
+      const login = usernameToEmail(name);
+      batch.set(fb.F.doc(fb.db, "users", cred.user.uid), { name, login, createdAt: fb.F.serverTimestamp() });
+      batch.set(fb.F.doc(fb.db, "usernames", name.toLowerCase()), { uid: cred.user.uid, login });
       await batch.commit();
     } catch (e) { await cred.user.delete().catch(() => {}); throw e; }
     currentUser = { uid: cred.user.uid, name };
@@ -1248,10 +1736,63 @@ async function logIn() {
   if (!name || !pw) return accMsg("Enter your username and password.");
   $("acc-btn").disabled = true;
   try {
-    await fb.A.signInWithEmailAndPassword(fb.auth, name.includes("@") ? name : usernameToEmail(name), pw);
+    let email = name;
+    if (!name.includes("@")) {
+      email = usernameToEmail(name);
+      try {
+        const reg = await fb.F.getDoc(fb.F.doc(fb.db, "usernames", name.toLowerCase()));
+        if (reg.exists() && reg.data().login) email = reg.data().login;
+      } catch (e) {}
+    }
+    await fb.A.signInWithEmailAndPassword(fb.auth, email, pw);
   } catch (e) {
     accMsg(friendlyError(e));
     if ($("acc-btn")) $("acc-btn").disabled = false;
+  }
+}
+
+/* ---------- username changes (you, or the admin forcing a random name) ---------- */
+async function renameAccount(uid, newName, byAdmin) {
+  const F = fb.F, db = fb.db;
+  const userRef = F.doc(db, "users", uid);
+  const userSnap = await F.getDoc(userRef);
+  if (!userSnap.exists()) throw { code: "not-found" };
+  const old = userSnap.data();
+  if (old.name.toLowerCase() === newName.toLowerCase()) throw { code: "same-name" };
+  const taken = await F.getDoc(F.doc(db, "usernames", newName.toLowerCase()));
+  if (taken.exists()) throw { code: "email-already-in-use" };
+  const login = old.login || usernameToEmail(old.name);
+  const batch = F.writeBatch(db);
+  batch.update(userRef, { name: newName, login, renamedAt: F.serverTimestamp() });
+  batch.set(F.doc(db, "usernames", newName.toLowerCase()), { uid, login });
+  const oldReg = await F.getDoc(F.doc(db, "usernames", old.name.toLowerCase())).catch(() => null);
+  if (oldReg?.exists() && oldReg.data().uid === uid) batch.delete(F.doc(db, "usernames", old.name.toLowerCase()));
+  const theirListings = byAdmin
+    ? adminData.listings.filter(l => l.ownerId === uid && !l.deleted)
+    : listings.filter(l => l.ownerId === uid);
+  theirListings.forEach(l => batch.update(F.doc(db, "listings", l.id), { ownerName: newName }));
+  await batch.commit();
+  theirListings.forEach(l => { l.ownerName = newName; });
+  return old.name;
+}
+
+async function changeMyName() {
+  const m = (t, ok) => { const el = $("rename-msg"); if (el) { el.textContent = t; el.className = "msg " + (ok ? "ok" : "err"); } };
+  const name = $("new-name").value.trim();
+  if (!/^[A-Za-z0-9_]{4,16}$/.test(name)) return m("Username must be 4–16 letters, numbers or _.");
+  const bad = checkUsername(name);
+  if (bad) return m(bad);
+  $("rename-btn").disabled = true;
+  try {
+    await renameAccount(currentUser.uid, name, false);
+    currentUser.name = name;
+    renderAccount(); renderListings();
+    m(hasRealEmail(fb.auth.currentUser) ? "Username changed!" : "Username changed! Log in with your new name from now on.", true);
+  } catch (e) {
+    console.error(e);
+    m(e?.code === "same-name" ? "That's already your username." :
+      (e?.code || "").includes("permission-denied") ? "You can only change your username once a week, and it has to follow the rules." : friendlyError(e));
+    if ($("rename-btn")) $("rename-btn").disabled = false;
   }
 }
 
@@ -1301,6 +1842,7 @@ function postMsg(text, ok) { $("post-msg").textContent = text; $("post-msg").cla
 async function postListing() {
   if (!currentUser) return postMsg("Log in first.");
   const ign = $("draft-ign").value.trim();
+  const discord = $("draft-discord").value.trim().replace(/^@/, "").toLowerCase();
   const note = $("draft-note").value.trim();
   const open = $("draft-open").checked;
   if (!draft.offering.length) return postMsg("Add at least one thing you're offering.");
@@ -1311,7 +1853,8 @@ async function postListing() {
   if (!tz) return postMsg("Pick your time zone.");
   if (date && date < todayStr()) return postMsg("That day has already passed.");
   if (note.length > NOTE_MAX) return postMsg(`Description is too long (max ${NOTE_MAX}).`);
-  const bad = checkText(ign, "Meta username") || checkText(note, "Description");
+  if (discord && !/^[a-z0-9_.]{2,32}$/.test(discord)) return postMsg("Discord username can only have letters, numbers, _ and .");
+  const bad = checkText(ign, "Meta username") || checkText(note, "Description") || (discord ? checkText(discord.replace(/[._]/g, " "), "Discord username") : "");
   if (bad) return postMsg(bad);
   try {
     const myBan = await fb.F.getDoc(fb.F.doc(fb.db, "bans", currentUser.uid));
@@ -1330,6 +1873,7 @@ async function postListing() {
       ownerId: currentUser.uid,
       ownerName: currentUser.name,
       ign,
+      discord,
       tz,
       date,
       from,
@@ -1367,14 +1911,16 @@ async function loadListings(force) {
     const snap = await F.getDocs(F.query(F.collection(fb.db, "listings"), F.where("deleted", "==", false), F.orderBy("createdAt", "desc"), F.limit(200)));
     const cutoff = Date.now() - LISTING_DAYS * 86400000;
     listings = snap.docs.map(d => ({ id: d.id, ...d.data() }))
-      .filter(l => l.createdAt?.toMillis && l.createdAt.toMillis() > cutoff)
+      .filter(l => l.createdAt?.toMillis && liveTime(l) > cutoff)
       .filter(l => reportsOf(l) < REPORTS_TO_HIDE)
       .filter(l => !l.deleted)
       .filter(l => !l.date || l.date >= todayStr())
       .map(l => ({ ...l, offering: cleanItems(l.offering), wanting: cleanItems(l.wanting) }))
       .filter(l => l.offering.length);
+    listings.sort((a, b) => liveTime(b) - liveTime(a));
     lastLoad = Date.now();
     ensurePrices(listings.flatMap(l => [...l.offering, ...l.wanting]));
+    ensureReps(listings.map(l => l.ownerId));
   } catch (e) {
     console.error(e);
     $("hub-list").innerHTML = `<div class="panel notice">Couldn't load trades. ${esc(friendlyError(e))}</div>`;
@@ -1485,7 +2031,7 @@ function renderListings() {
       if (side === "offering" ? !o : side === "wanting" ? !w : !(o || w)) return false;
     }
     if (search) {
-      const hay = `${l.ownerName} ${l.ign} ${l.note} ${l.tz}`.toLowerCase();
+      const hay = `${l.ownerName} ${l.ign} ${l.discord || ""} ${l.note} ${l.tz}`.toLowerCase();
       if (!hay.includes(search)) return false;
     }
     return true;
@@ -1494,6 +2040,7 @@ function renderListings() {
   if (sort === "low")  shown.sort((a, b) => (totalTax(a.offering) ?? 0) - (totalTax(b.offering) ?? 0));
 
   $("hub-count").textContent = `${shown.length} trade${shown.length === 1 ? "" : "s"} found`;
+  renderPopular();
   const box = $("hub-list");
   box.innerHTML = shown.length ? "" : `<div class="panel notice">No trades match. Try different filters or be the first to post!</div>`;
 
@@ -1504,10 +2051,11 @@ function renderListings() {
     card.className = "listing";
     card.innerHTML = `
       <div class="l-head">
-        <span class="l-user">${esc(l.ownerName)}</span>
-        <span class="l-ago">${timeAgo(l.createdAt.toMillis())}</span>
+        <span class="l-user">${esc(l.ownerName)}${repHTML(l.ownerId)}</span>
+        <span class="l-ago">${l.bumpedAt?.toMillis ? "bumped " + timeAgo(l.bumpedAt.toMillis()) : timeAgo(l.createdAt.toMillis())}</span>
       </div>
       ${l.ign ? `<div class="l-ign">🎮 Meta: <b>${esc(l.ign)}</b></div>` : ""}
+      ${l.discord ? `<div class="l-ign">💬 Discord: <b>${esc(l.discord)}</b></div>` : ""}
       <div class="l-ign">🕒 Can trade: <b>${esc(availText(l))}</b>${l.tz ? `<br><span style="color:#7b8594">Time zone: ${esc(l.tz)}</span>` : ""}</div>
       <div class="l-label"><span>Offering</span><span>${coin(totalTax(l.offering))}</span></div>
       <div class="items l-off"></div>
@@ -1532,13 +2080,26 @@ function renderListings() {
     };
     actions.appendChild(calcBtn);
 
+    const addBtn = (text, cls, fn, disabled) => {
+      const b = document.createElement("button");
+      b.className = "small-btn " + cls; b.textContent = text; b.disabled = !!disabled; b.onclick = fn;
+      actions.appendChild(b);
+    };
     if (mine) {
-      const del = document.createElement("button");
-      del.className = "small-btn danger";
-      del.textContent = "Delete";
-      del.onclick = () => deleteListing(l.id);
-      actions.appendChild(del);
-    } else if (currentUser) {
+      const pend = inbox.received.filter(o => o.listingId === l.id && o.status === "pending").length;
+      if (pend) addBtn(`📨 ${pend} offer${pend === 1 ? "" : "s"}`, "go", () => { inboxTab = "received"; showTab("account"); });
+      addBtn("✅ Mark as traded", "go", () => markTraded(l.id));
+      const nextBump = liveTime(l) + 86400000;
+      addBtn(Date.now() >= nextBump ? "⬆ Bump" : `Bump in ${Math.ceil((nextBump - Date.now()) / 3600000)}h`, "", () => bumpListing(l.id), Date.now() < nextBump);
+      addBtn("Delete", "danger", () => deleteListing(l.id));
+    } else if (!currentUser) {
+      addBtn("Send offer", "go", () => { accountMode = "login"; showTab("account"); });
+    } else {
+      const sent = inbox.sent.find(o => o.listingId === l.id);
+      if (sent) addBtn(sent.status === "accepted" ? "Offer accepted!" : sent.status === "declined" ? "Offer declined" : "Offer sent", "", null, true);
+      else addBtn("Send offer", "go", () => openOffer(l));
+    }
+    if (!mine && currentUser) {
       const rep = document.createElement("button");
       rep.className = "small-btn danger";
       rep.textContent = reported ? "Reported" : "Report";
@@ -2015,7 +2576,7 @@ async function loadAdmin() {
 
 const nameOf = uid => adminData.users.find(u => u.id === uid)?.name || "Unknown";
 const ago = t => t?.toMillis ? timeAgo(t.toMillis()) : "?";
-const expired = l => l.createdAt?.toMillis && l.createdAt.toMillis() < Date.now() - LISTING_DAYS * 86400000;
+const expired = l => l.createdAt?.toMillis && liveTime(l) < Date.now() - LISTING_DAYS * 86400000;
 
 function deletedToggleHTML(list = adminData.listings) {
   const n = list.filter(l => l.deleted).length;
@@ -2028,13 +2589,15 @@ function adminListingCard(l) {
   const div = document.createElement("div");
   div.className = "listing";
   if (l.deleted) div.style.opacity = ".6";
-  const status = l.deleted
+  const status = l.deleted && l.traded
+    ? `<b style="color:#7ee787">TRADED</b> ${ago(l.deletedAt)}`
+    : l.deleted
     ? `<b style="color:#ff6b81">DELETED</b> by ${esc(l.deletedBy === l.ownerId ? "owner" : nameOf(l.deletedBy))} ${ago(l.deletedAt)}`
     : expired(l) ? `<span style="color:#7b8594">Expired</span>` : `<span style="color:#10ac84">Active</span>`;
   div.innerHTML = `
     <div class="l-head"><span class="l-user a-user" style="cursor:pointer">${esc(l.ownerName)}</span><span class="l-ago">${ago(l.createdAt)}</span></div>
     <div class="l-ign">${status} · 🚩 <b style="color:${reports ? "#ff6b81" : "#7b8594"}">${reports} report${reports === 1 ? "" : "s"}</b>${adminData.bans.has(l.ownerId) ? ` · <b style="color:#ff6b81">BANNED</b>` : ""}</div>
-    <div class="l-ign">🎮 ${esc(l.ign || "—")}</div>
+    <div class="l-ign">🎮 ${esc(l.ign || "—")}${l.discord ? ` · 💬 ${esc(l.discord)}` : ""}</div>
     <div class="items a-off"></div>
     ${l.note ? `<div class="l-note">${esc(l.note)}</div>` : ""}
     <div class="l-actions"></div>`;
@@ -2096,6 +2659,11 @@ function renderAdminUser(box) {
     b.textContent = ban ? "Unban" : "Ban";
     b.onclick = () => ban ? adminUnban(u.id, u.name) : adminBan(u.id, u.name);
     $("a-user-actions").appendChild(b);
+    const rn = document.createElement("button");
+    rn.className = "small-btn";
+    rn.textContent = "Random username";
+    rn.onclick = () => adminRandomName(u.id, u.name);
+    $("a-user-actions").appendChild(rn);
   }
   const shown = theirs.filter(l => adminShowDeleted || !l.deleted);
   if (!shown.length) $("a-their").innerHTML = `<div class="empty">No listings</div>`;
@@ -2129,6 +2697,44 @@ function renderAdmin() {
     };
     $("a-search").oninput = e => { adminSearch = e.target.value; draw(); };
     draw();
+    return;
+  }
+
+  if (adminCurrentTab === "news") {
+    box.innerHTML = `
+      <p class="hint" style="font-size:.9rem;line-height:1.5;margin-bottom:12px">Shows a banner at the top of the site for everyone. People can close it. Leave it empty to remove the banner.</p>
+      <label class="f" for="news-text">Announcement</label>
+      <textarea id="news-text" rows="3" maxlength="300" style="width:100%;resize:vertical">${esc(announceText)}</textarea>
+      <button class="small-btn go" style="margin-top:12px" onclick="saveAnnouncement()">Post announcement</button>
+      <div class="msg" id="news-msg"></div>`;
+    return;
+  }
+
+  if (adminCurrentTab === "automod") {
+    const ta = (id, label, hint, list) => `
+      <label class="f" for="${id}">${label}</label>
+      <p class="hint" style="margin:0 0 6px">${hint}</p>
+      <textarea id="${id}" rows="4" style="width:100%;resize:vertical">${esc((list || []).join(", "))}</textarea>`;
+    box.innerHTML = `
+      <p class="hint" style="font-size:.9rem;line-height:1.5;margin-bottom:12px">Changes here apply right away to everyone, and the database enforces them too. Separate words with commas.
+      Sneaky spellings are caught automatically (fuuuck, f.u.c.k, fvck, sh1t).</p>
+      ${ta("am-anywhere", "Block anywhere", "Blocked even inside other words. Only use words that never appear inside normal words.", AUTOMOD.anywhere)}
+      ${ta("am-whole", "Block whole words", "Blocked only as their own word, plus plurals. Use this for short words (ass, cum, hoe).", AUTOMOD.whole)}
+      ${ta("am-phrases", "Block phrases", "Word groups, any spacing (kill yourself).", AUTOMOD.phrases)}
+      ${ta("am-reserved", "Reserved for usernames", "New usernames can't contain these (stops fake admins).", AUTOMOD.reserved)}
+      <label class="f" for="am-test" style="margin-top:12px">Test some text</label>
+      <input type="text" id="am-test" maxlength="200" placeholder="Type something to see if it gets blocked">
+      <div class="msg" id="am-test-msg"></div>
+      <button class="small-btn go" style="margin-top:12px" onclick="saveAutomod()">Save automod</button>
+      <div class="msg" id="am-msg"></div>`;
+    $("am-test").oninput = e => {
+      const pats = buildPatterns(readAutomodForm());
+      const re = new RegExp(patternsOf(pats).join("|")), t = e.target.value.toLowerCase();
+      const m = $("am-test-msg");
+      const blocked = re.test(t) || LINK_RE.test(t) || EMAIL_RE.test(t) || PHONE_RE.test(t) || HIDDEN_RE.test(t);
+      m.textContent = !t ? "" : blocked ? "Blocked" : "Allowed";
+      m.className = "msg " + (blocked ? "err" : "ok");
+    };
     return;
   }
 
@@ -2169,6 +2775,33 @@ function renderAdmin() {
     list = list.filter(l => reportsOf(l)).sort((a, b) => reportsOf(b) - reportsOf(a));
   if (!list.length) { box.insertAdjacentHTML("beforeend", `<div class="notice">${adminCurrentTab === "reported" ? "No reported listings 🎉" : "No listings yet."}</div>`); return; }
   list.forEach(l => box.appendChild(adminListingCard(l)));
+}
+
+async function saveAnnouncement() {
+  const text = $("news-text").value.trim().slice(0, 300);
+  const m = (t, ok) => { $("news-msg").textContent = t; $("news-msg").className = "msg " + (ok ? "ok" : "err"); };
+  try {
+    await fb.F.setDoc(fb.F.doc(fb.db, "config", "announcement"), { text, updatedAt: fb.F.serverTimestamp() });
+    announceText = text; showAnnouncement();
+    m(text ? "Posted!" : "Banner removed.", true);
+  } catch (e) { m("Couldn't post. " + friendlyError(e)); }
+}
+
+function readAutomodForm() {
+  const list = id => $(id).value.split(/[,\n]/).map(cleanWord).filter(Boolean);
+  return { anywhere: list("am-anywhere"), whole: list("am-whole"), phrases: list("am-phrases"), reserved: list("am-reserved") };
+}
+async function saveAutomod() {
+  const msg = (t, ok) => { const m = $("am-msg"); if (m) { m.textContent = t; m.className = "msg " + (ok ? "ok" : "err"); } };
+  const cfg = readAutomodForm();
+  const pats = buildPatterns(cfg);
+  if (pats.tooMany) return msg("That's too many words. Remove some and try again.");
+  delete pats.tooMany;
+  try {
+    await fb.F.setDoc(fb.F.doc(fb.db, "config", "automod"), { ...cfg, ...pats, updatedAt: fb.F.serverTimestamp() });
+    useAutomod(cfg, pats);
+    msg("Saved! Automod is updated for everyone.", true);
+  } catch (e) { console.error(e); msg("Couldn't save. " + friendlyError(e)); }
 }
 
 async function uploadPrices(file) {
@@ -2223,6 +2856,25 @@ async function adminClearReports(id) {
   }
   catch (e) { alert(friendlyError(e)); }
 }
+async function adminRandomName(uid, name) {
+  if (!confirm(`Replace ${name}'s username with a random one?`)) return;
+  for (let tries = 0; tries < 5; tries++) {
+    const newName = "Player" + Math.floor(100000 + Math.random() * 900000);
+    try {
+      await renameAccount(uid, newName, true);
+      const u = adminData.users.find(x => x.id === uid); if (u) u.name = newName;
+      adminData.listings.filter(l => l.ownerId === uid).forEach(l => { l.ownerName = newName; });
+      renderAdmin(); loadListings(true);
+      alert(`${name} is now ${newName}.`);
+      return;
+    } catch (e) {
+      if (e?.code === "email-already-in-use") continue;
+      console.error(e); return alert("Couldn't rename. " + friendlyError(e));
+    }
+  }
+  alert("Couldn't find a free random name. Try again.");
+}
+
 async function adminBan(uid, name) {
   if (!confirm(`Ban ${name}? They won't be able to post, and their current listings get deleted.`)) return;
   try {
