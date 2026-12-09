@@ -1,6 +1,6 @@
 // Lets the site install as an app. Always loads the newest version when online,
 // and shows the last saved copy if you're offline.
-const CACHE = "hxh-app-v1";
+const CACHE = "hxh-app-v2";
 const FILES = ["./", "manifest.json", "icon-192.png", "icon-512.png", "icon-maskable.png", "apple-touch-icon.png"];
 
 self.addEventListener("install", e => {
@@ -24,4 +24,13 @@ self.addEventListener("fetch", e => {
       })
       .catch(() => caches.match(req.mode === "navigate" ? "./" : req))
   );
+});
+
+// tapping a notification opens (or focuses) the app
+self.addEventListener("notificationclick", e => {
+  e.notification.close();
+  e.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(list => {
+    const w = list.find(c => "focus" in c);
+    return w ? w.focus() : self.clients.openWindow("./");
+  }));
 });
