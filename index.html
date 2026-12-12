@@ -85,6 +85,8 @@
   .chip.tzfar { background: #2b3445; color: #b4bcc8; }
   .chip.pin { background: #ff9f1c; color: #1a1030; }
   .chip.fol { background: #3a2a6b; color: #d6c8ff; }
+  .ev-card.flash { animation: gwflash 1.2s ease 3; }
+  @keyframes gwflash { 50% { box-shadow: 0 0 26px #ff7af0; } }
   .listing.pinned { border-color: #ff9f1c !important; box-shadow: 0 0 14px rgba(255,159,28,.35); }
   .bio { white-space: pre-wrap; word-break: break-word; background: #171c25; border-radius: 12px; padding: 10px 12px; margin: 10px 0; text-align: center; }
   /* maintenance mode */
@@ -374,6 +376,7 @@
 
   <!-- ================= CALCULATOR ================= -->
   <section class="page" id="page-calc">
+    <div id="calc-events"></div>
     <div class="panel">
       <h2>YOUR OFFER</h2>
       <div class="items calc-items" id="you-items"></div>
@@ -996,7 +999,8 @@ function timeAgo(ms) {
 function showTab(name) {
   document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.tab === name));
   document.querySelectorAll(".page").forEach(p => p.hidden = p.id !== "page-" + name);
-  if (name === "hub") { loadListings(); loadEvents(); }
+  if (name === "hub") loadListings();
+  if (name === "hub" || name === "calc") loadEvents(true);
   if (name === "account") loadInbox();
   window.scrollTo(0, 0);
 }
@@ -1302,6 +1306,7 @@ async function initFirebase() {
     loadAutomod();
     loadAnnouncement();
     watchSite();
+    loadEvents(true);
     loadBadges().then(() => { if (!$("page-hub").hidden) renderListings(); });
     authM.onAuthStateChanged(fb.auth, async user => {
       if (user) {
@@ -1329,7 +1334,7 @@ async function initFirebase() {
         applyMaint();
       }
       eventsLoaded = 0;
-      if (!$("page-hub").hidden) loadEvents();
+      loadEvents(true);
       renderAccount();
       renderHubControls();
       renderListings();
@@ -4089,9 +4094,17 @@ function pollCounts(p) {
   const F = fb.F, col = F.collection(fb.db, "polls", p.id, "votes");
   return Promise.all(p.options.map((_, i) => F.getCountFromServer(F.query(col, F.where("choice", "==", i))).then(r => r.data().count).catch(() => 0)));
 }
+const linkedGiveaway = new URLSearchParams(location.search).get("giveaway") || null;
+let eventsBusy = null, eventsAgain = false;
 async function loadEvents(force) {
+  renderEvents();                                   // show what we have right away
   if (!fb) return;
-  if (!force && Date.now() - eventsLoaded < 60000) return renderEvents();
+  if (eventsBusy) { if (force) eventsAgain = true; return eventsBusy; }   // load again when this one finishes
+  if (!force && Date.now() - eventsLoaded < 60000) return;
+  eventsBusy = loadEventsNow().finally(() => { eventsBusy = null; if (eventsAgain) { eventsAgain = false; loadEvents(true); } });
+  return eventsBusy;
+}
+async function loadEventsNow() {
   eventsLoaded = Date.now();
   const F = fb.F, db = fb.db, uid = currentUser?.uid;
   try {
@@ -4101,6 +4114,11 @@ async function loadEvents(force) {
     ]);
     POLL = ps.docs[0] ? { id: ps.docs[0].id, ...ps.docs[0].data() } : null;
     GIVEAWAYS = gs.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => tsMs(b.createdAt) - tsMs(a.createdAt));
+    // a shared giveaway link always shows that giveaway
+    if (linkedGiveaway && /^[A-Za-z0-9]{1,40}$/.test(linkedGiveaway) && !GIVEAWAYS.some(g => g.id === linkedGiveaway)) {
+      const d = await F.getDoc(F.doc(db, "giveaways", linkedGiveaway)).catch(() => null);
+      if (d?.exists()) GIVEAWAYS.unshift({ id: d.id, ...d.data() });
+    }
     MY_VOTE = null; MY_ENTRIES = new Set();
     await Promise.all([
       POLL && uid ? F.getDoc(F.doc(db, "polls", POLL.id, "votes", uid)).then(d => { MY_VOTE = d.exists() ? d.data().choice : null; }).catch(() => {}) : null,
@@ -4135,21 +4153,38 @@ function renderEvents() {
           <span>${esc(o.text || "")}${MY_VOTE === i ? " ✓" : ""}</span>${show ? `<span class="pct">${pct}%</span>` : ""}</button>`;
       }).join("")}</div>`;
   }
+  let gwHtml = "";
   GIVEAWAYS.forEach(g => {
+    let html = "";
     const ends = tsMs(g.endsAt), closed = !g.open || (ends && ends <= Date.now()), n = GW_COUNTS[g.id], inIt = MY_ENTRIES.has(g.id);
     const info = [n != null ? `${n} entr${n === 1 ? "y" : "ies"}` : "", ends && !closed ? `ends in ${fmtLeft(ends - Date.now()).replace(/ \d+s$/, "")}` : "",
       closed && !g.winnerName ? "Entries are closed. Winner coming soon!" : ""].filter(Boolean).join(" · ");
-    html += `<div class="ev-card" style="border-color:#ff7af0"><h3>🎁 ${esc(g.title)}</h3>
+    html += `<div class="ev-card" id="gw-${esc(g.id)}" style="border-color:#ff7af0"><h3>🎁 ${esc(g.title)}</h3>
       ${g.prize ? `<div class="l-ign">Prize: <b>${esc(g.prize)}</b></div>` : ""}
       <p class="hint" style="margin:4px 0 8px">${info}</p>
       ${g.winnerName ? `<div class="tax-box">🏆 Winner: ${esc(g.winnerName)}</div>`
         : closed ? "" : inIt ? `<button class="small-btn" data-leave="${esc(g.id)}">✓ You're entered · Leave</button>`
-        : `<button class="small-btn go" data-enter="${esc(g.id)}">🎟️ Enter giveaway</button>`}</div>`;
+        : `<button class="small-btn go" data-enter="${esc(g.id)}">🎟️ Enter giveaway</button>`}
+      <button class="small-btn" data-gwlink="${esc(g.id)}" style="margin-left:4px">🔗 Share</button></div>`;
+    gwHtml += html;
   });
   box.innerHTML = html;
-  box.querySelectorAll("[data-vote]").forEach(b => b.onclick = () => vote(+b.dataset.vote));
-  box.querySelectorAll("[data-enter]").forEach(b => b.onclick = () => enterGiveaway(b.dataset.enter, true));
-  box.querySelectorAll("[data-leave]").forEach(b => b.onclick = () => enterGiveaway(b.dataset.leave, false));
+  const gbox = $("calc-events");
+  if (gbox) gbox.innerHTML = gwHtml;
+  [box, gbox].forEach(el => {
+    if (!el) return;
+    el.querySelectorAll("[data-vote]").forEach(b => b.onclick = () => vote(+b.dataset.vote));
+    el.querySelectorAll("[data-enter]").forEach(b => b.onclick = () => enterGiveaway(b.dataset.enter, true));
+    el.querySelectorAll("[data-leave]").forEach(b => b.onclick = () => enterGiveaway(b.dataset.leave, false));
+    el.querySelectorAll("[data-gwlink]").forEach(b => b.onclick = () => copyGiveawayLink(b.dataset.gwlink));
+  });
+  // opened from a giveaway link: show it once
+  if (linkedGiveaway && !gwShown && $("gw-" + linkedGiveaway)) {
+    gwShown = true;
+    if ($("page-calc").hidden) showTab("calc");
+    const el = $("gw-" + linkedGiveaway);
+    setTimeout(() => { el.scrollIntoView({ behavior: "smooth", block: "center" }); el.classList.add("flash"); }, 150);
+  }
   clearInterval(cdTimer);
   if (cdEnd) {
     const tick = () => {
@@ -4161,6 +4196,16 @@ function renderEvents() {
     };
     tick(); cdTimer = setInterval(tick, 1000);
   }
+}
+let gwShown = false;
+const giveawayLink = id => location.origin + location.pathname + "?giveaway=" + encodeURIComponent(id);
+async function copyGiveawayLink(id) {
+  const g = GIVEAWAYS.find(x => x.id === id), url = giveawayLink(id);
+  try {
+    if (navigator.share) { await navigator.share({ title: g ? "🎁 " + g.title : "Giveaway", text: g?.prize ? "Prize: " + g.prize : "Enter the giveaway!", url }); return; }
+  } catch (e) { if (e?.name === "AbortError") return; }
+  try { await navigator.clipboard.writeText(url); toast("🔗 Giveaway link copied!"); }
+  catch (e) { showDialog(`<h3 style="text-align:center">🔗 Giveaway link</h3><input type="text" readonly value="${esc(url)}" onclick="this.select()"><button class="cancel-btn" style="width:100%;margin-top:10px" onclick="closeDialog()">Close</button>`); }
 }
 async function vote(i) {
   if (!currentUser) { accountMode = "login"; toast("Log in to vote."); return showTab("account"); }
@@ -4275,6 +4320,11 @@ async function renderEventsTab(box) {
       <div class="gw-n hint">Counting entries…</div><div class="l-actions"></div>`;
     const a = row.querySelector(".l-actions");
     const btn = (t, c, f) => { const x = document.createElement("button"); x.className = "small-btn " + c; x.textContent = t; x.onclick = f; a.appendChild(x); };
+    btn("🔗 Copy link", "go", async () => {
+      const url = giveawayLink(g.id);
+      try { await navigator.clipboard.writeText(url); toast("🔗 Link copied! Paste it in Discord."); }
+      catch (e) { showDialog(`<h3 style="text-align:center">🔗 Giveaway link</h3><input type="text" readonly value="${esc(url)}" onclick="this.select()"><button class="cancel-btn" style="width:100%;margin-top:10px" onclick="closeDialog()">Close</button>`); }
+    });
     btn(g.winnerName ? "🎲 Re-roll winner" : "🎲 Pick winner", "go", () => pickWinner(g, box));
     btn("Edit", "", () => editGiveaway(g));
     btn(g.active ? "Hide" : "Show on site", "", () => saveGiveaway(g.id, { ...g, active: !g.active }));
