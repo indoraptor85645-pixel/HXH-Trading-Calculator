@@ -892,12 +892,20 @@ function taxOf(it) {
   return base * (cat.quantity ? clampQty(it.qty) : 1);
 }
 let priceRerender = null;
+// small saved-on-device cache so repeat visits don't re-read the database (saves free-plan reads)
+function lsGet(key, maxAgeMs) {
+  try { const v = JSON.parse(localStorage.getItem("hxh-c-" + key) || "null"); return v && Date.now() - v.t < maxAgeMs ? v.d : undefined; } catch (e) { return undefined; }
+}
+function lsSet(key, data) { try { localStorage.setItem("hxh-c-" + key, JSON.stringify({ t: Date.now(), d: data })); } catch (e) {} }
+const PRICE_CACHE_MS = 6 * 3600000, PROFILE_CACHE_MS = 2 * 3600000;
 function ensurePrices(items) {
   const need = [...new Set(items.filter(it => CATEGORIES[it?.cat]?.list[it.name]).map(priceKey))]
     .filter(k => !priceCache.has(k) && !priceWaiting.has(k));
-  if (!need.length || !fb) return Promise.all([...priceWaiting.values()]);
-  need.forEach(k => priceWaiting.set(k, fb.F.getDoc(fb.F.doc(fb.db, "prices", k))
-    .then(d => priceCache.set(k, d.exists() && typeof d.data().fee === "number" ? d.data().fee : null))
+  need.filter(k => { const v = lsGet("p:" + k, PRICE_CACHE_MS); if (typeof v === "number") { priceCache.set(k, v); return false; } return true; });
+  const need2 = need.filter(k => !priceCache.has(k));
+  if (!need2.length || !fb) { if (need.length) setTimeout(rerenderPrices, 0); return Promise.all([...priceWaiting.values()]); }
+  need2.forEach(k => priceWaiting.set(k, fb.F.getDoc(fb.F.doc(fb.db, "prices", k))
+    .then(d => { const fee = d.exists() && typeof d.data().fee === "number" ? d.data().fee : null; priceCache.set(k, fee); if (fee != null) lsSet("p:" + k, fee); })
     .catch(() => priceCache.set(k, null))
     .finally(() => priceWaiting.delete(k))));
   const all = Promise.all([...priceWaiting.values()]);
@@ -1013,7 +1021,7 @@ function showTab(name) {
   document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.tab === name));
   document.querySelectorAll(".page").forEach(p => p.hidden = p.id !== "page-" + name);
   if (name === "hub") loadListings();
-  if (name === "hub" || name === "calc") loadEvents(true);
+  if (name === "hub" || name === "calc") loadEvents();
   if (name === "account") loadInbox();
   window.scrollTo(0, 0);
 }
@@ -1737,16 +1745,16 @@ function wireNames(el) {
 }
 function ensureProfiles(uids) {
   if (!fb) return;
-  const need = [...new Set(uids)].filter(u => u && !pcache.has(u) && !pWaiting.has(u));
-  if (!need.length) return;
+  let need = [...new Set(uids)].filter(u => u && !pcache.has(u) && !pWaiting.has(u));
+  // other people's profiles come from the device cache for a while; yours is always fresh
+  need = need.filter(u => { if (u === currentUser?.uid) return true; const v = lsGet("u:" + u, PROFILE_CACHE_MS); if (v) { pcache.set(u, v); return false; } return true; });
+  if (!need.length) { clearTimeout(pRerender); pRerender = setTimeout(() => { if (!$("page-hub").hidden) renderListings(); renderInbox(); }, 60); return; }
   need.forEach(u => pWaiting.add(u));
   Promise.all(need.map(u => Promise.all([
       fb.F.getDoc(fb.F.doc(fb.db, "profiles", u)).catch(() => null),
       fb.F.getDoc(fb.F.doc(fb.db, "reps", u)).catch(() => null)
-    ]).then(([p, r]) => pcache.set(u, {
-      ...(p?.exists() ? p.data() : {}),
-      trades: r?.exists() ? (r.data().trades || 0) : 0
-    })).finally(() => pWaiting.delete(u))))
+    ]).then(([p, r]) => { const v = { ...(p?.exists() ? p.data() : {}), trades: r?.exists() ? (r.data().trades || 0) : 0 }; pcache.set(u, v); if (p && r) lsSet("u:" + u, v); })
+    .finally(() => pWaiting.delete(u))))
   .then(() => {
     clearTimeout(pRerender);
     pRerender = setTimeout(() => { if (!$("page-hub").hidden) renderListings(); if (!$("page-account").hidden && currentUser && need.includes(currentUser.uid)) renderAccount(); else renderInbox(); }, 60);
@@ -2079,6 +2087,7 @@ async function sendOffer() {
 /* ---------- listing owner actions ---------- */
 async function markTraded(id) {
   if (!confirm("Mark this listing as traded? It will be removed from the hub.")) return;
+  goneIds.add(id);
   try {
     await fb.F.updateDoc(fb.F.doc(fb.db, "listings", id), {
       deleted: true, traded: true, deletedBy: currentUser.uid, deletedAt: fb.F.serverTimestamp()
@@ -2348,15 +2357,52 @@ async function postListing() {
 }
 
 /* ---------- trading hub: browse ---------- */
+// timestamps in the shared copy are plain numbers; turn them back into the same shape Firebase gives
+const tsWrap = ms => ({ toMillis: () => ms, toDate: () => new Date(ms), seconds: Math.floor(ms / 1000) });
+function fromHub(l) {
+  ["createdAt", "bumpedAt", "deletedAt", "tradedAt"].forEach(k => { if (typeof l[k] === "number") l[k] = tsWrap(l[k]); });
+  return l;
+}
+const goneIds = new Set();   // listings you removed (the shared copy may still have them for a few minutes)
+async function fetchHub() {
+  if (!pushUrl()) return null;
+  try {
+    const r = await Promise.race([fetch(pushUrl() + "/hub"), new Promise((_, no) => setTimeout(() => no(new Error("slow")), 6000))]);
+    const j = await r.json();
+    return Array.isArray(j.items) && typeof j.t === "number" ? j : null;
+  } catch (e) { console.warn("hub copy", e); return null; }
+}
 async function loadListings(force) {
   if (!fb) return;
   if (!force && Date.now() - lastLoad < 30000) { renderListings(); return; }
   if (!listings.length) $("hub-list").innerHTML = `<div class="panel notice">Loading trades…</div>`;
   try {
     const F = fb.F;
-    const snap = await F.getDocs(F.query(F.collection(fb.db, "listings"), F.where("deleted", "==", false), F.orderBy("createdAt", "desc"), F.limit(200)));
     const cutoff = Date.now() - expireDays() * 86400000;
-    const all = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    const col = F.collection(fb.db, "listings"), since = F.Timestamp.fromMillis(cutoff);
+    const seen = new Set(), all = [];
+    const add = (id, data) => { const i = all.findIndex(x => x.id === id); if (i >= 0) all[i] = { id, ...data }; else { seen.add(id); all.push({ id, ...data }); } };
+    const hub = await fetchHub();
+    if (hub) {
+      // everyone shares one copy (made every 15 minutes by the notifications server) + only the listings posted since then
+      hub.items.forEach(l => add(l.id, fromHub({ ...l })));
+      const fresh = await F.getDocs(F.query(col, F.where("deleted", "==", false), F.where("createdAt", ">", F.Timestamp.fromMillis(hub.t - 60000)), F.orderBy("createdAt", "desc"), F.limit(60))).catch(() => ({ docs: [] }));
+      fresh.docs.forEach(d => add(d.id, d.data()));
+    } else {
+      // no shared copy: read the active listings directly
+      const [a, b] = await Promise.all([
+        F.getDocs(F.query(col, F.where("deleted", "==", false), F.where("createdAt", ">=", since), F.orderBy("createdAt", "desc"), F.limit(150))),
+        F.getDocs(F.query(col, F.where("deleted", "==", false), F.where("bumpedAt", ">=", since), F.limit(100)))
+          .catch(e => { console.warn("bumped listings need an index", e); return { docs: [] }; })
+      ]);
+      [...a.docs, ...b.docs].forEach(d => add(d.id, d.data()));
+    }
+    for (let i = all.length - 1; i >= 0; i--) if (goneIds.has(all[i].id)) all.splice(i, 1);
+    // your own expired listings (so you can bump them back)
+    if (currentUser) try {
+      const mineSnap = await F.getDocs(F.query(col, F.where("ownerId", "==", currentUser.uid), F.where("deleted", "==", false), F.limit(20)));
+      mineSnap.docs.forEach(d => add(d.id, d.data()));   // your own are always up to date
+    } catch (e) {}
     myExpired = currentUser ? all.filter(l => l.ownerId === currentUser.uid && !l.deleted && l.createdAt?.toMillis && liveTime(l) <= cutoff && !isPinned(l.id))
       .map(l => ({ ...l, offering: cleanItems(l.offering), wanting: cleanItems(l.wanting) })) : [];
     // pinned listings that are older than the newest 200 still show
@@ -2511,8 +2557,46 @@ function renderListings() {
     box.innerHTML = shown.length ? "" : `<div class="panel notice">No trades match. Try different filters or be the first to post!</div>`;
   }
   renderPopular();
+  // same list as before (prices/names loading in) keeps your place; new filters start at the top
+  const sig = shown.map(l => l.id).join(",");
+  if (sig !== hubSig) { hubSig = sig; hubLast = 0; }
+  hubShown = shown;
+  renderHubWindow();
+}
 
-  shown.forEach(l => {
+/* Trading Hub shows 15 at a time, like Discord: scroll down for 15 more; past 30, the top 15 hide (scroll up to bring them back) */
+const HUB_PAGE = 15;
+let hubShown = [], hubLast = 0, hubSig = "", hubObs = null, hubLastY = 0;
+function renderHubWindow() {
+  const box = $("hub-list");
+  if (!hubShown.length) return;
+  // remember the first card on screen so it doesn't jump
+  let anchorId = null, anchorY = 0;
+  for (const c of box.querySelectorAll(".listing[data-id]")) { const r = c.getBoundingClientRect(); if (r.bottom > 0) { anchorId = c.dataset.id; anchorY = r.top; break; } }
+  const n = hubShown.length;
+  hubLast = Math.max(0, Math.min(hubLast, Math.ceil(n / HUB_PAGE) - 1));
+  const start = Math.max(0, hubLast - 1) * HUB_PAGE, end = Math.min(n, (hubLast + 1) * HUB_PAGE);
+  box.innerHTML = "";
+  if (start > 0) box.insertAdjacentHTML("beforeend", `<div class="hub-more hint" data-dir="up" style="text-align:center;padding:10px">⬆ Scroll up for newer trades (showing ${start + 1}–${end} of ${n})</div>`);
+  hubShown.slice(start, end).forEach(l => { const c = buildHubCard(l); c.dataset.id = l.id; box.appendChild(c); });
+  if (end < n) box.insertAdjacentHTML("beforeend", `<div class="hub-more hint" data-dir="down" style="text-align:center;padding:14px">Loading more trades…</div>`);
+  if (anchorId) { const c = box.querySelector(`[data-id="${CSS.escape(anchorId)}"]`); if (c) window.scrollBy(0, c.getBoundingClientRect().top - anchorY); }
+  if (hubObs) hubObs.disconnect();
+  if (!("IntersectionObserver" in window)) return;
+  hubObs = new IntersectionObserver(entries => {
+    const y = window.scrollY, goingDown = y >= hubLastY; hubLastY = y;
+    for (const e of entries) {
+      if (!e.isIntersecting) continue;
+      const dir = e.target.dataset.dir;
+      if (dir === "down" && goingDown && (hubLast + 1) * HUB_PAGE < hubShown.length) { hubLast++; return setTimeout(renderHubWindow, 0); }
+      if (dir === "up" && !goingDown && hubLast > 0) { hubLast--; return setTimeout(renderHubWindow, 0); }
+    }
+  }, { rootMargin: "400px 0px" });
+  box.querySelectorAll(".hub-more").forEach(el => hubObs.observe(el));
+}
+
+function buildHubCard(l) {
+  {
     const mine = currentUser && l.ownerId === currentUser.uid;
     if (l.id === sharedListingId) setTimeout(() => window.scrollTo({ top: $("hub-list").offsetTop - 20, behavior: "smooth" }), 50);
     const reported = currentUser && (myReports.has(l.id) || (l.reportedBy || []).includes(currentUser.uid));
@@ -2590,8 +2674,8 @@ function renderListings() {
       rep.onclick = () => reportListing(l.id);
       actions.appendChild(rep);
     }
-    box.appendChild(card);
-  });
+    return card;
+  }
 }
 
 async function deleteListing(id) {
@@ -3447,6 +3531,7 @@ async function uploadPrices(file) {
 }
 
 async function softDelete(id) {
+  goneIds.add(id);
   await fb.F.updateDoc(fb.F.doc(fb.db, "listings", id), {
     deleted: true, deletedBy: fb.auth.currentUser.uid, deletedAt: fb.F.serverTimestamp()
   });
@@ -4105,9 +4190,13 @@ async function loadPollCounts() {
 }
 // counts by reading the votes (Firebase's free plan refuses the quick "count" here)
 async function pollCounts(p) {
+  const F = fb.F, col = F.collection(fb.db, "polls", p.id, "votes");
+  try {   // quick count: about 1 read per 1,000 votes
+    return await Promise.all(p.options.map((_, i) => F.getCountFromServer(F.query(col, F.where("choice", "==", i))).then(r => r.data().count)));
+  } catch (e) { console.warn("poll quick count", e); }
   const counts = p.options.map(() => 0);
   try {
-    const snap = await fb.F.getDocs(fb.F.query(fb.F.collection(fb.db, "polls", p.id, "votes"), fb.F.limit(5000)));
+    const snap = await F.getDocs(F.query(col, F.limit(5000)));
     snap.docs.forEach(d => { const c = d.data().choice; if (Number.isInteger(c) && c >= 0 && c < counts.length) counts[c]++; });
   } catch (e) { console.warn("poll count", e); }
   return counts;
@@ -4118,13 +4207,16 @@ async function loadEvents(force) {
   renderEvents();                                   // show what we have right away
   if (!fb) return;
   if (eventsBusy) { if (force) eventsAgain = true; return eventsBusy; }   // load again when this one finishes
-  if (!force && Date.now() - eventsLoaded < 60000) return;
+  if (!force && Date.now() - eventsLoaded < 180000) return;
   eventsBusy = loadEventsNow().finally(() => { eventsBusy = null; if (eventsAgain) { eventsAgain = false; loadEvents(true); } });
   return eventsBusy;
 }
 // counts docs: fast count first, and if that fails or hangs, read them and count
 async function countDocs(ref) {
-  try { return (await fb.F.getDocs(fb.F.query(ref, fb.F.limit(5000)))).docs.length; }
+  const F = fb.F;
+  try { return (await Promise.race([F.getCountFromServer(ref), new Promise((_, no) => setTimeout(() => no(new Error("slow")), 5000))])).data().count; }
+  catch (e) { console.warn("quick count", e); }
+  try { return (await F.getDocs(F.query(ref, F.limit(5000)))).docs.length; }
   catch (e) { console.warn("count", e); return null; }
 }
 async function loadEventsNow() {
