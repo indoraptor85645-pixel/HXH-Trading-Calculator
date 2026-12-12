@@ -4117,6 +4117,17 @@ async function loadEvents(force) {
   eventsBusy = loadEventsNow().finally(() => { eventsBusy = null; if (eventsAgain) { eventsAgain = false; loadEvents(true); } });
   return eventsBusy;
 }
+// counts docs: fast count first, and if that fails or hangs, read them and count
+async function countDocs(ref) {
+  const F = fb.F;
+  try {
+    const r = await Promise.race([F.getCountFromServer(ref), new Promise((_, no) => setTimeout(() => no(new Error("count timed out")), 5000))]);
+    return r.data().count;
+  } catch (e) {
+    console.warn("count", e);
+    try { return (await F.getDocs(ref)).docs.length; } catch (e2) { console.warn("count fallback", e2); return null; }
+  }
+}
 async function loadEventsNow() {
   eventsLoaded = Date.now();
   const F = fb.F, db = fb.db, uid = currentUser?.uid;
@@ -4133,10 +4144,11 @@ async function loadEventsNow() {
       if (d?.exists()) GIVEAWAYS.unshift({ id: d.id, ...d.data() });
     }
     MY_VOTE = null; MY_ENTRIES = new Set();
+    renderEvents();   // show the giveaways and poll now, counts fill in next
     await Promise.all([
       POLL && uid ? F.getDoc(F.doc(db, "polls", POLL.id, "votes", uid)).then(d => { MY_VOTE = d.exists() ? d.data().choice : null; }).catch(() => {}) : null,
       ...GIVEAWAYS.map(g => Promise.all([
-        F.getCountFromServer(F.collection(db, "giveaways", g.id, "entries")).then(r => { GW_COUNTS[g.id] = r.data().count; }).catch(() => {}),
+        countDocs(F.collection(db, "giveaways", g.id, "entries")).then(n => { if (n != null) GW_COUNTS[g.id] = n; }),
         uid ? F.getDoc(F.doc(db, "giveaways", g.id, "entries", uid)).then(d => { if (d.exists()) MY_ENTRIES.add(g.id); }).catch(() => {}) : null
       ]))
     ]);
@@ -4364,9 +4376,9 @@ async function renderEventsTab(box) {
       try { await fb.F.deleteDoc(fb.F.doc(fb.db, "giveaways", g.id)); eventsLoaded = 0; renderEventsTab(box); } catch (e) { alert(friendlyError(e)); }
     });
     gl.appendChild(row);
-    F.getCountFromServer(F.collection(fb.db, "giveaways", g.id, "entries")).then(r => {
-      row.querySelector(".gw-n").textContent = `${r.data().count} entr${r.data().count === 1 ? "y" : "ies"}`;
-    }).catch(() => {});
+    countDocs(F.collection(fb.db, "giveaways", g.id, "entries")).then(n => {
+      row.querySelector(".gw-n").textContent = n == null ? "Couldn't count entries" : `${n} entr${n === 1 ? "y" : "ies"}`;
+    });
   }
 }
 const pollFields = p => ({ question: p.question, options: p.options.map(o => o.icon ? { text: o.text, icon: o.icon } : { text: o.text }),
