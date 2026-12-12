@@ -3706,7 +3706,7 @@ async function deleteBadge(id) {
 async function renderStatsTab(box) {
   box.innerHTML = `<div class="notice">Counting…</div>`;
   const F = fb.F, col = c => F.collection(fb.db, c);
-  const count = q => F.getCountFromServer(q).then(r => r.data().count).catch(() => "?");
+  const count = q => F.getCountFromServer(q).then(r => r.data().count).catch(() => countDocs(q).then(n => n ?? "?"));
   const admin = isAdmin();
   const [users, listingsAll, live, traded, offersAll, accepted, bans] = await Promise.all([
     count(col(admin ? "users" : "profiles")), count(col("listings")), count(F.query(col("listings"), F.where("deleted", "==", false))),
@@ -4103,9 +4103,14 @@ async function loadPollCounts() {
   if (!POLL || !pollShowsResults(POLL)) return;
   POLL_COUNTS = await pollCounts(POLL);
 }
-function pollCounts(p) {
-  const F = fb.F, col = F.collection(fb.db, "polls", p.id, "votes");
-  return Promise.all(p.options.map((_, i) => F.getCountFromServer(F.query(col, F.where("choice", "==", i))).then(r => r.data().count).catch(() => 0)));
+// counts by reading the votes (Firebase's free plan refuses the quick "count" here)
+async function pollCounts(p) {
+  const counts = p.options.map(() => 0);
+  try {
+    const snap = await fb.F.getDocs(fb.F.query(fb.F.collection(fb.db, "polls", p.id, "votes"), fb.F.limit(5000)));
+    snap.docs.forEach(d => { const c = d.data().choice; if (Number.isInteger(c) && c >= 0 && c < counts.length) counts[c]++; });
+  } catch (e) { console.warn("poll count", e); }
+  return counts;
 }
 const linkedGiveaway = new URLSearchParams(location.search).get("giveaway") || null;
 let eventsBusy = null, eventsAgain = false;
@@ -4119,14 +4124,8 @@ async function loadEvents(force) {
 }
 // counts docs: fast count first, and if that fails or hangs, read them and count
 async function countDocs(ref) {
-  const F = fb.F;
-  try {
-    const r = await Promise.race([F.getCountFromServer(ref), new Promise((_, no) => setTimeout(() => no(new Error("count timed out")), 5000))]);
-    return r.data().count;
-  } catch (e) {
-    console.warn("count", e);
-    try { return (await F.getDocs(ref)).docs.length; } catch (e2) { console.warn("count fallback", e2); return null; }
-  }
+  try { return (await fb.F.getDocs(fb.F.query(ref, fb.F.limit(5000)))).docs.length; }
+  catch (e) { console.warn("count", e); return null; }
 }
 async function loadEventsNow() {
   eventsLoaded = Date.now();
