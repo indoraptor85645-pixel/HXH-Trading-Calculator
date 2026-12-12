@@ -1334,7 +1334,7 @@ async function initFirebase() {
         applyMaint();
       }
       eventsLoaded = 0;
-      loadEvents(true);
+      if (gwAfterLogin && fb.auth.currentUser) showTab("calc"); else loadEvents(true);
       renderAccount();
       renderHubControls();
       renderListings();
@@ -4130,6 +4130,7 @@ async function loadEventsNow() {
     await loadPollCounts();
   } catch (e) { console.warn("events", e); }
   renderEvents();
+  giveawayPopup();
 }
 function renderEvents() {
   const box = $("events");
@@ -4165,7 +4166,7 @@ function renderEvents() {
       ${g.winnerName ? `<div class="tax-box">🏆 Winner: ${esc(g.winnerName)}</div>`
         : closed ? "" : inIt ? `<button class="small-btn" data-leave="${esc(g.id)}">✓ You're entered · Leave</button>`
         : `<button class="small-btn go" data-enter="${esc(g.id)}">🎟️ Enter giveaway</button>`}
-      <button class="small-btn" data-gwlink="${esc(g.id)}" style="margin-left:4px">🔗 Share</button></div>`;
+      ${isAdmin() ? `<button class="small-btn" data-gwlink="${esc(g.id)}" style="margin-left:4px">🔗 Copy link</button>` : ""}</div>`;
     gwHtml += html;
   });
   box.innerHTML = html;
@@ -4178,13 +4179,7 @@ function renderEvents() {
     el.querySelectorAll("[data-leave]").forEach(b => b.onclick = () => enterGiveaway(b.dataset.leave, false));
     el.querySelectorAll("[data-gwlink]").forEach(b => b.onclick = () => copyGiveawayLink(b.dataset.gwlink));
   });
-  // opened from a giveaway link: show it once
-  if (linkedGiveaway && !gwShown && $("gw-" + linkedGiveaway)) {
-    gwShown = true;
-    if ($("page-calc").hidden) showTab("calc");
-    const el = $("gw-" + linkedGiveaway);
-    setTimeout(() => { el.scrollIntoView({ behavior: "smooth", block: "center" }); el.classList.add("flash"); }, 150);
-  }
+
   clearInterval(cdTimer);
   if (cdEnd) {
     const tick = () => {
@@ -4197,7 +4192,32 @@ function renderEvents() {
     tick(); cdTimer = setInterval(tick, 1000);
   }
 }
-let gwShown = false;
+// opened from a giveaway link: ask them to enter (once, or again right after they log in)
+let gwAsked = false, gwAfterLogin = false;
+function giveawayPopup() {
+  const g = linkedGiveaway && GIVEAWAYS.find(x => x.id === linkedGiveaway);
+  if (!g || (gwAsked && !(gwAfterLogin && currentUser))) return;
+  gwAsked = true; gwAfterLogin = false;
+  if ($("page-calc").hidden && $("page-account").hidden) showTab("calc");
+  const el = $("gw-" + g.id);
+  if (el) { el.scrollIntoView({ behavior: "smooth", block: "center" }); el.classList.add("flash"); }
+  const ends = tsMs(g.endsAt), closed = !g.open || (ends && ends <= Date.now());
+  const head = `<div style="text-align:center;font-size:2.4rem">🎁</div>
+    <h3 style="text-align:center;margin:4px 0">${esc(g.title)}</h3>
+    ${g.prize ? `<p style="text-align:center;margin:6px 0">Prize: <b>${esc(g.prize)}</b></p>` : ""}`;
+  if (g.winnerName || closed) return showDialog(`${head}<p class="hint" style="text-align:center">${g.winnerName ? `🏆 Winner: <b>${esc(g.winnerName)}</b>` : "Entries are closed. The winner is coming soon!"}</p>
+    <button class="cancel-btn" style="width:100%" onclick="closeDialog()">OK</button>`);
+  if (MY_ENTRIES.has(g.id)) return toast("🎟️ You're already in this giveaway. Good luck!");
+  showDialog(`${head}
+    ${ends ? `<p class="hint" style="text-align:center">Ends in ${fmtLeft(ends - Date.now()).replace(/ \d+s$/, "")}</p>` : ""}
+    <p style="text-align:center;margin:10px 0">Want to enter this giveaway?${currentUser ? "" : "<br><span class='hint'>You'll need to log in first.</span>"}</p>
+    <div class="row" style="margin-top:12px"><button class="cancel-btn" onclick="closeDialog()">Not now</button><button class="add-btn" id="gw-pop-go">🎟️ Enter</button></div>`);
+  $("gw-pop-go").onclick = () => {
+    closeDialog();
+    if (!currentUser) { gwAfterLogin = true; accountMode = "login"; showTab("account"); toast("Log in, then you can enter the giveaway."); return; }
+    enterGiveaway(g.id, true);
+  };
+}
 const giveawayLink = id => location.origin + location.pathname + "?giveaway=" + encodeURIComponent(id);
 async function copyGiveawayLink(id) {
   const g = GIVEAWAYS.find(x => x.id === id), url = giveawayLink(id);
