@@ -1,6 +1,6 @@
 // Lets the site install as an app. Always loads the newest version when online,
 // and shows the last saved copy if you're offline.
-const CACHE = "hxh-app-v2";
+const CACHE = "hxh-app-v4";
 const FILES = ["./", "manifest.json", "icon-192.png", "icon-512.png", "icon-maskable.png", "apple-touch-icon.png"];
 
 self.addEventListener("install", e => {
@@ -26,11 +26,22 @@ self.addEventListener("fetch", e => {
   );
 });
 
+// notifications sent while the site is closed (from the free notifications server)
+self.addEventListener("push", e => {
+  let d = {};
+  try { d = e.data ? e.data.json() : {}; } catch (err) { d = { body: e.data ? e.data.text() : "" }; }
+  e.waitUntil(self.registration.showNotification(d.title || "Hero x Hero Trade Hub", {
+    body: d.body || "", tag: d.tag || undefined, renotify: !!d.tag, icon: "icon-192.png", badge: "icon-192.png", data: { url: d.url || "./" }
+  }));
+});
+
 // tapping a notification opens (or focuses) the app
 self.addEventListener("notificationclick", e => {
   e.notification.close();
+  const url = e.notification.data?.url || "./";
   e.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(list => {
     const w = list.find(c => "focus" in c);
-    return w ? w.focus() : self.clients.openWindow("./");
+    if (w) return w.focus().then(c => (c && "navigate" in c && url !== "./") ? c.navigate(url).catch(() => c) : c);
+    return self.clients.openWindow(url);
   }));
 });
