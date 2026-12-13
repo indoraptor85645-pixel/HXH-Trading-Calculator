@@ -606,6 +606,7 @@
       <button class="tab" data-atab="events" onclick="adminTab('events')">Events</button>
       <button class="tab" data-atab="log" onclick="adminTab('log')">Filter log</button>
       <button class="tab" data-atab="site" onclick="adminTab('site')">Site</button>
+      <button class="tab" data-atab="modlog" onclick="adminTab('modlog')">Mod log</button>
     </div>
     <div id="admin-body"></div>
     <div class="row" style="margin-top:16px">
@@ -1038,10 +1039,10 @@ function showTab(name) {
 /* ---------- picker popup ---------- */
 let pickerCallback = null;
 
-function openPicker(title, cb) {
+function openPicker(title, cb, onlyCat) {
   pickerCallback = cb;
   $("picker-title").textContent = title;
-  const cats = activeCategories();
+  const cats = onlyCat ? [onlyCat] : activeCategories();
   $("catSelect").innerHTML = cats.map(c => `<option>${esc(c)}</option>`).join("");
   $("catSelect").parentElement; // keep
   $("catSelect").previousElementSibling.hidden = $("catSelect").hidden = cats.length < 2;
@@ -1346,7 +1347,7 @@ async function initFirebase() {
           if (snap.exists()) { name = snap.data().name; createdAt = snap.data().createdAt; }
         } catch (e) { console.error(e); }
         if (!name && currentUser?.uid === user.uid) name = currentUser.name;
-        currentUser = { uid: user.uid, name: name || "Player" };
+        currentUser = { uid: user.uid, name: name || "Player", createdAt };
         if (name) { claimUsername(user.uid, name); ensureMyProfile(user.uid, name, createdAt); }
         checkAdmin(user.uid).then(() => { renderAccount(); applyMaint(); });
         startLive();
@@ -1358,7 +1359,7 @@ async function initFirebase() {
         myPerms = [];
         blocked = { list: [], names: {} };
         follows = { list: [], names: {} };
-        myExpired = [];
+        myExpired = []; myBan = null; myAppeal = null;
         inbox = emptyInbox();
         updateBadge();
         applyMaint();
@@ -1456,6 +1457,7 @@ const isAdmin = () => !!(fb && fb.auth.currentUser && adminUid === fb.auth.curre
 
 function friendlyError(e) {
   const c = e?.code || "";
+  if (c === "banned") return e.message;
   if (c.includes("email-already-in-use")) return "That username is already taken.";
   if (c.includes("invalid-credential") || c.includes("wrong-password") || c.includes("user-not-found") || c.includes("invalid-email"))
     return "Wrong username or password. If you added a recovery email, log in with your email instead.";
@@ -1490,6 +1492,7 @@ function renderAccount() {
         <div style="text-align:center;margin:6px 0">${nameHTML(currentUser.uid, currentUser.name)}</div>
         ${myPerms.length ? `<div style="text-align:center;margin:8px 0"><button class="small-btn go" onclick="openAdminPanel()">🛡️ ${isAdmin() ? "Admin panel" : myPerms.includes("miniAdmin") ? "Mini admin panel" : "Mod panel"}</button></div>` : ""}
         ${swaps ? `<div style="text-align:center;margin:8px 0"><button class="small-btn go" onclick="showSwaps()">⚡ ${swaps} perfect swap${swaps === 1 ? "" : "s"} for your listings</button></div>` : ""}
+        ${banBoxHTML()}
         ${expiredHTML()}
         ${notifyHTML()}
         ${profileEditHTML()}
@@ -1510,6 +1513,7 @@ function renderAccount() {
       </div>`;
     wireNames(box);
     Object.entries(keep).forEach(([id, v]) => { if ($(id)) $(id).value = v; });
+    if ("my-fav" in keep && $("fav-preview")) $("fav-preview").innerHTML = favPreviewHTML(keep["my-fav"]);
     ensureProfiles([currentUser.uid]);
     renderInbox();
     return;
@@ -1593,6 +1597,8 @@ function startLive() {
   liveUnsubs.push(F.onSnapshot(F.query(F.collection(db, "notices"), F.where("to", "==", uid), F.where("seen", "==", false)), snap => {
     snap.docs.forEach(d => queueNotice({ id: d.id, ...d.data() }));
   }, warn));
+  liveUnsubs.push(F.onSnapshot(F.doc(db, "bans", uid), d => { myBan = d.exists() ? d.data() : null; renderAccount(); }, () => { myBan = null; }));
+  liveUnsubs.push(F.onSnapshot(F.doc(db, "appeals", uid), d => { myAppeal = d.exists() ? d.data() : null; renderAccount(); }, () => { myAppeal = null; }));
   liveUnsubs.push(F.onSnapshot(F.doc(db, "mods", uid), d => {
     myPerms = d.exists() ? (d.data().perms || []) : [];
     checkAdmin(uid).then(() => { renderAccount(); applyMaint(); });
@@ -1702,6 +1708,7 @@ function offerCard(o, received) {
 }
 
 async function respondOffer(o, accept) {
+  if (accept && !(await scamWarning())) return;
   if (accept && !(await askConfirm(`Accept ${o.fromName}'s offer?`, "You'll both see each other's Meta and Discord names, and it counts as a completed trade for both of you."))) return;
   try {
     const F = fb.F;
@@ -1772,9 +1779,14 @@ function ensureProfiles(uids) {
 async function ensureMyProfile(uid, name, createdAt) {
   try {
     const ref = fb.F.doc(fb.db, "profiles", uid);
-    if ((await fb.F.getDoc(ref)).exists()) return;
-    const d = createdAt?.toDate ? createdAt.toDate() : new Date();
-    await fb.F.setDoc(ref, { name, joined: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}` });
+    let snap = await fb.F.getDoc(ref);
+    if (!snap.exists()) {
+      const d = createdAt?.toDate ? createdAt.toDate() : new Date();
+      await fb.F.setDoc(ref, { name, joined: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}` });
+      snap = null;
+    }
+    // account start date, for the "New trader" tag
+    if (createdAt && !(snap && "since" in snap.data())) await fb.F.updateDoc(ref, { since: createdAt }).catch(e => console.warn("since", e));
   } catch (e) { console.warn("profile", e); }
 }
 
@@ -1789,11 +1801,11 @@ async function openProfile(uid) {
   const name = p.name || theirs[0]?.ownerName || "Player";
   const mine = currentUser && currentUser.uid === uid;
   const joined = /^\d{4}-\d{2}$/.test(p.joined || "") ? new Date(p.joined + "-15").toLocaleDateString("en-US", { month: "long", year: "numeric" }) : "";
-  const favIt = p.fav ? heroIconItem(p.fav) : null, favPic = favIt ? iconOf(favIt) : "";
+  const favIt = favItem(p.fav), favPic = favIt ? iconOf(favIt) : "";
   showDialog(`
     <div style="text-align:center;font-size:1.4rem">${nameHTML(uid, name)}</div>
     <p class="hint" style="text-align:center;margin-top:6px">${joined ? `Joined ${joined} · ` : ""}🤝 ${p.trades || 0} trade${p.trades === 1 ? "" : "s"} completed</p>
-    ${p.fav && favIt ? `<p style="text-align:center;margin:8px 0">${favPic ? `<img src="${esc(favPic)}" alt="" style="width:42px;height:42px;border-radius:10px;vertical-align:middle;margin-right:6px">` : ""}❤️ Favorite hero: <b>${esc(p.fav)}</b></p>` : ""}
+    ${p.fav && favIt ? `<p style="text-align:center;margin:8px 0">${favPic ? `<img src="${esc(favPic)}" alt="" style="width:42px;height:42px;border-radius:10px;vertical-align:middle;margin-right:6px">` : ""}❤️ Favorite hero: <b>${esc(favText(p.fav))}</b></p>` : ""}
     ${p.bio ? `<div class="bio">${esc(p.bio)}</div>` : ""}
     <h3 style="margin-top:14px">Active listings (${theirs.length})</h3>
     <div id="prof-list"></div>
@@ -2106,6 +2118,7 @@ async function markTraded(id) {
   } catch (e) { alert(friendlyError(e)); }
 }
 async function bumpListing(id) {
+  if (myBanActive()) return toast("You can't bump listings while you're banned.");
   try {
     await fb.F.updateDoc(fb.F.doc(fb.db, "listings", id), { bumpedAt: fb.F.serverTimestamp() });
     const l = listings.find(x => x.id === id);
@@ -2208,6 +2221,7 @@ async function logIn() {
 
 /* ---------- username changes (you, or the admin forcing a random name) ---------- */
 async function renameAccount(uid, newName, byAdmin) {
+  if (!byAdmin && myBanActive()) throw { code: "banned", message: "You can't change your username while you're banned." };
   const F = fb.F, db = fb.db;
   const userRef = F.doc(db, "users", uid);
   const userSnap = await F.getDoc(userRef);
@@ -2317,6 +2331,7 @@ async function postListing() {
   if (discord && !/^[a-z0-9_.]{2,32}$/.test(discord)) return postMsg("Discord username can only have letters, numbers, _ and .");
   const bad = checkText(ign, "Meta username") || checkText(note, "Description") || (discord ? checkText(discord.replace(/[._]/g, " "), "Discord username") : "");
   if (bad) return postMsg(bad);
+  if (discord && looksOfficial(discord) && !isStaff()) return postMsg("That Discord name looks like a staff or official name. Use your own Discord username.");
   try {
     const myBan = await fb.F.getDoc(fb.F.doc(fb.db, "bans", currentUser.uid));
     const bi = myBan.exists() ? myBan.data() : null;
@@ -2332,7 +2347,12 @@ async function postListing() {
 
   $("post-btn").disabled = true;
   try {
-    const newRef = await fb.F.addDoc(fb.F.collection(fb.db, "listings"), {
+    const lim = await nextCount("postLimits", 8);
+    if (!lim) return postMsg("You've posted 8 listings today. Try again tomorrow.");
+    const newRef = fb.F.doc(fb.F.collection(fb.db, "listings"));
+    const postBatch = fb.F.writeBatch(fb.db);
+    postBatch.set(lim.ref, lim.data);
+    postBatch.set(newRef, {
       ownerId: currentUser.uid,
       ownerName: currentUser.name,
       ign,
@@ -2349,6 +2369,7 @@ async function postListing() {
       deleted: false,
       createdAt: fb.F.serverTimestamp()
     });
+    await postBatch.commit();
     try { localStorage.setItem("hxh-last-post", Date.now()); } catch (e) {}
     if (newRef?.id) (async () => { let off = 0; for (let i = 0; i < 25 && off != null; i++) off = (await pushCall("/notify", { type: "listing", id: newRef.id, offset: off }))?.next ?? null; })();
     draft.offering = []; draft.wanting = [];
@@ -2616,6 +2637,8 @@ function buildHubCard(l) {
       isPinned(l.id) ? `<span class="chip pin">📌 Pinned</span>` : "",
       swapMatch(l) ? `<span class="chip match">⚡ Perfect swap!</span>` : "",
       !mine && isFollowing(l.ownerId) ? `<span class="chip fol">⭐ Following</span>` : "",
+      !mine && isNewTrader(l.ownerId) ? `<span class="chip" style="background:#1f3b5c;color:#9ad1ff">🆕 New trader</span>` : "",
+      l.discord && looksOfficial(l.discord) && !(pcache.get(l.ownerId)?.badges || []).length ? `<span class="chip" style="background:#5c1f2a;color:#ffb3c0">⚠️ Not official staff</span>` : "",
       tzd == null ? "" : `<span class="chip ${Math.abs(tzd) <= 3 ? "tz" : "tzfar"}">🕐 ${tzd === 0 ? "Same time zone" : `${Math.abs(tzd)}h ${tzd > 0 ? "ahead" : "behind"} of you`}</span>`
     ].join("");
     card.innerHTML = `
@@ -2698,10 +2721,14 @@ async function deleteListing(id) {
 
 const REPORT_REASONS = { scam: "💰 Scam or fake trade", inappropriate: "🔞 Inappropriate", spam: "📢 Spam", wrong: "❌ Wrong or fake info", other: "❓ Something else" };
 async function reportListing(id) {
+  if (myBanActive()) return toast("You can't report listings while you're banned.");
   const reason = await askChoice("Why are you reporting this listing?", Object.entries(REPORT_REASONS).map(([value, label]) => ({ value, label })));
   if (!reason) return;
   try {
+    const lim = await nextCount("reportLimits", 10);
+    if (!lim) return toast("You've reached today's report limit (10). Try again tomorrow.");
     const batch = fb.F.writeBatch(fb.db);
+    batch.set(lim.ref, lim.data);
     batch.set(fb.F.doc(fb.db, "reports", id + "_" + currentUser.uid), { listingId: id, by: currentUser.uid, reason, at: fb.F.serverTimestamp() });
     batch.update(fb.F.doc(fb.db, "listings", id), { reportCount: fb.F.increment(1) });
     await batch.commit();
@@ -2729,6 +2756,7 @@ async function modRemoveListing(l) {
   if (!(await askConfirm(`Remove ${l.ownerName}'s listing?`, "It will be hidden from the hub. The admin can still see it."))) return;
   try {
     await softDelete(l.id);
+    modLog("remove listing", l.id, l.ownerName, "from the hub");
     listings = listings.filter(x => x.id !== l.id);
     renderListings(); toast("Listing removed.");
   } catch (e) { alert(friendlyError(e)); }
@@ -3154,7 +3182,7 @@ const ICONS = {"Soul Blocks|Fighter/Slayer Soul Block|Common|":"data:image/webp;
 "Soul Blocks|Thunderlord Soul Block|Shop Event|":"data:image/webp;base64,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"};
 
 /* ---------- admin panel ---------- */
-let adminData = { listings: [], users: [], bans: new Map(), profiles: new Map(), reports: [] };
+let adminData = { listings: [], users: [], bans: new Map(), profiles: new Map(), reports: [], rstats: new Map(), strikes: [], appeals: new Map() };
 let adminCurrentTab = "reported";
 let adminShowDeleted = false;
 let adminSearch = "";
@@ -3203,6 +3231,14 @@ async function loadAdmin() {
       isMini() ? F.getDocs(F.collection(fb.db, "profiles")).catch(() => none) : none
     ]);
     await loadBadges();
+    const [st, sk, ap] = await Promise.all([
+      can("seeReports") ? F.getDocs(F.collection(fb.db, "reportStats")).catch(() => none) : none,
+      can("modNotes") ? F.getDocs(F.query(F.collection(fb.db, "strikes"), F.limit(1000))).catch(() => none) : none,
+      can("banUsers") ? F.getDocs(F.collection(fb.db, "appeals")).catch(() => none) : none
+    ]);
+    adminData.rstats = new Map(st.docs.map(d => [d.id, d.data()]));
+    adminData.strikes = sk.docs.map(d => ({ id: d.id, ...d.data() }));
+    adminData.appeals = new Map(ap.docs.map(d => [d.id, d.data()]));
     adminData.reports = rs.docs.map(d => ({ id: d.id, ...d.data() }));
     adminData.listings = ls.docs.map(d => ({ id: d.id, ...d.data() }))
       .map(l => ({ ...l, offering: cleanItems(l.offering), wanting: cleanItems(l.wanting) }));
@@ -3253,7 +3289,8 @@ function adminListingCard(l) {
     <div class="items a-off"></div>
     ${l.note ? `<div class="l-note">${esc(l.note)}</div>` : ""}
     <div class="l-actions"></div>`;
-  div.querySelector(".a-user").onclick = () => isAdmin() ? openAdminUser(l.ownerId) : openProfile(l.ownerId);
+  div.querySelector(".a-user").onclick = () => isMini() ? openAdminUser(l.ownerId) : openProfile(l.ownerId);
+  div.querySelectorAll(".a-rep").forEach(el => el.onclick = () => isMini() ? openAdminUser(el.dataset.uid) : openProfile(el.dataset.uid));
   renderItems(div.querySelector(".a-off"), l.offering, null, "");
   const a = div.querySelector(".l-actions");
   const btn = (text, cls, fn) => { const b = document.createElement("button"); b.className = "small-btn " + cls; b.textContent = text; b.onclick = fn; a.appendChild(b); };
@@ -3265,12 +3302,23 @@ function adminListingCard(l) {
 }
 
 function reasonsHTML(listingId) {
-  const rs = (adminData.reports || []).filter(x => x.listingId === listingId);
+  const rs = (adminData.reports || []).filter(x => x.listingId === listingId).sort((a, b) => (a.at?.toMillis?.() || 0) - (b.at?.toMillis?.() || 0));
   if (!rs.length) return "";
-  const counts = {};
-  rs.forEach(x => { const k = x.reason || "other"; counts[k] = (counts[k] || 0) + 1; });
-  return `<div class="l-ign" style="color:#ffb3c0">🚩 ${Object.entries(counts).map(([k, n]) => `${esc(REPORT_REASONS[k] || k)} ×${n}`).join(" · ")}</div>`;
+  return `<div class="l-ign" style="color:#ffb3c0;margin-bottom:2px">🚩 Reported by:</div>` + rs.map(x => `<div class="l-ign" style="margin-left:14px">
+    <span class="uname a-rep" data-uid="${esc(x.by)}" style="cursor:pointer;text-decoration:underline">${esc(whoIs(x.by))}</span>
+    · ${esc(REPORT_REASONS[x.reason] || x.reason || "No reason")} · ${ago(x.at)} ${reporterBadge(x.by)}</div>`).join("");
 }
+// how often someone's reports were right (✅ listing removed) or wrong (❌ reports cleared)
+function reporterStats(uid) {
+  const s = adminData.rstats?.get(uid) || {};
+  return { up: s.up || 0, down: s.down || 0, open: (adminData.reports || []).filter(r => r.by === uid).length };
+}
+function reporterBadge(uid) {
+  const s = reporterStats(uid);
+  const bad = s.down >= 3 && s.down > s.up * 2;
+  return `<span style="color:${bad ? "#ff6b81" : "#7b8594"};font-size:.85rem">(${bad ? "⚠️ " : ""}✅${s.up} ❌${s.down})</span>`;
+}
+const whoIs = uid => adminData.users.find(u => u.id === uid)?.name || adminData.profiles?.get(uid)?.name || pcache.get(uid)?.name || "Unknown";
 
 function userRow(u) {
   const banned = banActive(adminData.bans.get(u.id));
@@ -3278,7 +3326,8 @@ function userRow(u) {
   const row = document.createElement("div");
   row.className = "item";
   row.style.cursor = "pointer";
-  row.innerHTML = `<div class="text"><div class="name">${esc(u.name)}${banned ? ` <span style="color:#ff6b81">BANNED</span>` : ""}</div>
+  const nStrikes = (adminData.strikes || []).filter(x => x.about === u.id).length, rs = reporterStats(u.id);
+  row.innerHTML = `<div class="text"><div class="name">${esc(u.name)}${banned ? ` <span style="color:#ff6b81">BANNED</span>` : ""}${nStrikes ? ` <span style="color:#ffb347">⚠️${nStrikes}</span>` : ""}${rs.down >= 3 && rs.down > rs.up * 2 ? ` <span style="color:#ff6b81" title="Often reports wrongly">🚩❌</span>` : ""}</div>
     <div class="sub" style="color:#7b8594">${u.createdAt ? "Joined " + ago(u.createdAt) : u.joined ? "Joined " + esc(u.joined) : "New"} · ${mine.filter(l => !l.deleted).length} listings${mine.some(l => l.deleted) ? ` (+${mine.filter(l => l.deleted).length} deleted)` : ""}</div></div>
     <span style="color:#7b8594;font-size:1.4rem">›</span>`;
   row.onclick = () => openAdminUser(u.id);
@@ -3313,6 +3362,7 @@ function renderAdminUser(box) {
       <div class="l-ign" style="margin-top:8px">📦 ${theirs.length - deletedCount} listings${deletedCount ? ` · 🗑️ ${deletedCount} deleted` : ""} · 🚩 ${reportsGot} reports received · 📣 ${reportsMade.length} reports made</div>
       <div class="l-actions" id="a-user-actions"></div>
     </div>
+    ${userSafetyHTML(u)}
     <h3>🗒️ Staff notes <span class="hint">(only staff can see these)</span></h3>
     <div id="a-notes"><div class="empty">Loading…</div></div>
     <textarea id="a-note" rows="2" maxlength="300" style="width:100%;resize:vertical;margin-top:6px" placeholder="e.g. Warned for spam 12/10"></textarea>
@@ -3343,6 +3393,12 @@ function renderAdminUser(box) {
     msgBtn.className = "small-btn go"; msgBtn.textContent = "✉️ Send message";
     msgBtn.onclick = () => adminMessage([u.id], u.name);
     $("a-user-actions").appendChild(msgBtn);
+  }
+  if (u.id !== fb.auth.currentUser.uid && can("banUsers")) {
+    const w = document.createElement("button");
+    w.className = "small-btn"; w.textContent = "⚠️ Warn";
+    w.onclick = () => adminWarn(u.id, u.name);
+    $("a-user-actions").appendChild(w);
   }
   if (u.id !== fb.auth.currentUser.uid && can("banUsers")) {
     const b = document.createElement("button");
@@ -3416,6 +3472,7 @@ function renderAdmin() {
   if (adminCurrentTab === "events") return renderEventsTab(box);
   if (adminCurrentTab === "log") return renderLogTab(box);
   if (adminCurrentTab === "site") return renderSiteTab(box);
+  if (adminCurrentTab === "modlog") return renderModLogTab(box);
 
   if (adminCurrentTab === "automod") {
     const ta = (id, label, hint, list) => `
@@ -3459,7 +3516,9 @@ function renderAdmin() {
   if (adminCurrentTab === "banned") {
     const banned = [...adminData.bans.entries()].sort((a, b) => (b[1].bannedAt?.toMillis?.() || 0) - (a[1].bannedAt?.toMillis?.() || 0));
     if (!banned.length) { box.innerHTML = `<div class="notice">Nobody is banned 🎉</div>`; return; }
-    box.innerHTML = `<p class="hint" style="margin-bottom:10px">${banned.length} banned account${banned.length === 1 ? "" : "s"}</p>`;
+    const openAppeals = [...(adminData.appeals?.values() || [])].filter(a => a.status === "open").length;
+    box.innerHTML = `<p class="hint" style="margin-bottom:10px">${banned.length} banned account${banned.length === 1 ? "" : "s"}${openAppeals ? ` · <b style="color:#ffb347">📝 ${openAppeals} appeal${openAppeals === 1 ? "" : "s"} waiting</b>` : ""}</p>`;
+    banned.sort((a, b) => (adminData.appeals?.get(b[0])?.status === "open") - (adminData.appeals?.get(a[0])?.status === "open"));
     banned.forEach(([uid, info]) => {
       const name = adminData.users.find(u => u.id === uid)?.name || info.name || "Unknown";
       const row = document.createElement("div");
@@ -3467,8 +3526,15 @@ function renderAdmin() {
       const active = banActive(info);
       row.innerHTML = `<div class="text" style="cursor:pointer"><div class="name">${esc(name)}</div>
         <div class="sub" style="color:${active ? "#ff6b81" : "#7b8594"}">${active ? "Banned" : "Ban ended ·"} ${ago(info.bannedAt)}${info.until?.toMillis ? (active ? " · ends " : " · ended ") + new Date(info.until.toMillis()).toLocaleDateString() : " · forever"}</div>
-        ${info.reason ? `<div class="sub" style="color:#b4bcc8">Reason: ${esc(info.reason)}</div>` : ""}</div>`;
+        ${info.reason ? `<div class="sub" style="color:#b4bcc8">${info.level === "trade" ? "Trade ban · " : ""}Reason: ${esc(info.reason)}</div>` : ""}
+        ${adminData.appeals?.get(uid) ? `<div class="bio" style="text-align:left;margin:6px 0 0">📝 <b>Appeal${adminData.appeals.get(uid).status === "denied" ? " (denied)" : ""}:</b> ${esc(adminData.appeals.get(uid).text)}</div>` : ""}</div>`;
       row.querySelector(".text").onclick = () => isMini() ? openAdminUser(uid) : null;
+      if (adminData.appeals?.get(uid)?.status === "open") {
+        const dn = document.createElement("button");
+        dn.className = "small-btn danger"; dn.textContent = "Deny appeal";
+        dn.onclick = () => denyAppeal(uid, name);
+        row.appendChild(dn);
+      }
       const b = document.createElement("button");
       b.className = "small-btn go"; b.textContent = active ? "Unban" : "Remove";
       b.onclick = () => adminUnban(uid, name);
@@ -3548,7 +3614,17 @@ async function softDelete(id) {
 async function adminDeleteListing(id) {
   if (!confirm("Delete this listing? It will be hidden from the hub.")) return;
   try {
-    await softDelete(id);
+    // the reports were right: count it for each reporter
+    const reps = (adminData.reports || []).filter(x => x.listingId === id);
+    goneIds.add(id);
+    const b = fb.F.writeBatch(fb.db);
+    b.update(fb.F.doc(fb.db, "listings", id), { deleted: true, deletedBy: fb.auth.currentUser.uid, deletedAt: fb.F.serverTimestamp() });
+    reps.forEach(x => { b.delete(fb.F.doc(fb.db, "reports", x.id)); b.set(fb.F.doc(fb.db, "reportStats", x.by), { up: fb.F.increment(1) }, { merge: true }); });
+    await b.commit();
+    reps.forEach(x => { const st = adminData.rstats.get(x.by) || {}; st.up = (st.up || 0) + 1; adminData.rstats.set(x.by, st); });
+    adminData.reports = (adminData.reports || []).filter(x => x.listingId !== id);
+    const dl = adminData.listings.find(x => x.id === id);
+    modLog("remove listing", id, dl?.ownerName || "", reps.length ? `${reps.length} report${reps.length === 1 ? "" : "s"}` : "");
     const l = adminData.listings.find(x => x.id === id);
     if (l) Object.assign(l, { deleted: true, deletedBy: fb.auth.currentUser.uid, deletedAt: { toMillis: () => Date.now() } });
     renderAdmin(); loadListings(true);
@@ -3556,15 +3632,19 @@ async function adminDeleteListing(id) {
 }
 async function adminHardDelete(id) {
   if (!confirm("Delete this listing FOREVER? This can't be undone.")) return;
-  try { await fb.F.deleteDoc(fb.F.doc(fb.db, "listings", id)); adminData.listings = adminData.listings.filter(l => l.id !== id); renderAdmin(); }
+  try { const hl = adminData.listings.find(l => l.id === id); await fb.F.deleteDoc(fb.F.doc(fb.db, "listings", id)); modLog("delete forever", id, hl?.ownerName || "", ""); adminData.listings = adminData.listings.filter(l => l.id !== id); renderAdmin(); }
   catch (e) { alert(friendlyError(e)); }
 }
 async function adminClearReports(id) {
   try {
+    // the reports were wrong: count it against each reporter
+    const reps = (adminData.reports || []).filter(x => x.listingId === id);
     const batch = fb.F.writeBatch(fb.db);
-    (adminData.reports || []).filter(x => x.listingId === id).forEach(x => batch.delete(fb.F.doc(fb.db, "reports", x.id)));
+    reps.forEach(x => { batch.delete(fb.F.doc(fb.db, "reports", x.id)); batch.set(fb.F.doc(fb.db, "reportStats", x.by), { down: fb.F.increment(1) }, { merge: true }); });
     batch.update(fb.F.doc(fb.db, "listings", id), { reportCount: 0, reportedBy: [] });
     await batch.commit();
+    reps.forEach(x => { const st = adminData.rstats.get(x.by) || {}; st.down = (st.down || 0) + 1; adminData.rstats.set(x.by, st); });
+    modLog("clear reports", id, adminData.listings.find(x => x.id === id)?.ownerName || "", reps.map(x => whoIs(x.by)).join(", ").slice(0, 200));
     adminData.reports = (adminData.reports || []).filter(x => x.listingId !== id);
     const l = adminData.listings.find(x => x.id === id); if (l) { l.reportedBy = []; l.reportCount = 0; }
     renderAdmin(); loadListings(true);
@@ -3578,6 +3658,7 @@ async function adminRandomName(uid, name) {
     try {
       await renameAccount(uid, newName, true);
       const u = adminData.users.find(x => x.id === uid); if (u) u.name = newName;
+      modLog("random username", uid, name, "now " + newName);
       adminData.listings.filter(l => l.ownerId === uid).forEach(l => { l.ownerName = newName; });
       renderAdmin(); loadListings(true);
       alert(`${name} is now ${newName}.`);
@@ -3614,6 +3695,9 @@ function adminBan(uid, name) {
       <option>Scamming</option><option>Inappropriate content</option><option>Spam</option><option>Harassment</option><option>Breaking trading rules</option><option value="">Other…</option>
     </select>
     <input type="text" id="ban-other" maxlength="100" placeholder="Type the reason" hidden style="margin-top:8px">
+    <label class="f" for="ban-level">Ban type</label>
+    <select id="ban-level"><option value="full">Full ban (can't post, offer, report, vote, enter giveaways or edit their profile)</option>
+      <option value="trade">Trade ban (can still browse, vote and enter giveaways, but can't post, send offers, bump or report)</option></select>
     <label class="f" for="ban-time">How long</label>
     <select id="ban-time">${BAN_TIMES.map(([t, d]) => `<option value="${d}">${t}</option>`).join("")}</select>
     <p class="hint" style="margin-top:8px">Their current listings get deleted too.</p>
@@ -3627,7 +3711,8 @@ function adminBan(uid, name) {
     $("ban-go").disabled = true;
     try {
       const until = days ? fb.F.Timestamp.fromMillis(Date.now() + days * 86400000) : null;
-      const info = { name: String(name || "").slice(0, 16), reason, until, by: currentUser.name, bannedAt: fb.F.serverTimestamp() };
+      const level = $("ban-level").value === "trade" ? "trade" : "full";
+      const info = { name: String(name || "").slice(0, 16), reason, until, by: currentUser.name, level, bannedAt: fb.F.serverTimestamp() };
       await fb.F.setDoc(fb.F.doc(fb.db, "bans", uid), info);
       adminData.bans.set(uid, { ...info, bannedAt: { toMillis: () => Date.now() } });
       if (can("deleteListings")) {
@@ -3636,8 +3721,9 @@ function adminBan(uid, name) {
           Object.assign(l, { deleted: true, deletedBy: fb.auth.currentUser.uid, deletedAt: { toMillis: () => Date.now() } });
         }
       }
+      modLog(level === "trade" ? "trade ban" : "ban", uid, name, `${reason} · ${days ? days + " day" + (days === 1 ? "" : "s") : "forever"}`);
       closeDialog(); renderAdmin(); loadListings(true);
-      toast(`${name} is banned${days ? ` for ${days} day${days === 1 ? "" : "s"}` : " forever"}.`);
+      toast(`${name} is ${level === "trade" ? "trade-banned" : "banned"}${days ? ` for ${days} day${days === 1 ? "" : "s"}` : " forever"}.`);
     } catch (e) { $("ban-go").disabled = false; $("ban-msg").textContent = friendlyError(e); }
   };
 }
@@ -3689,6 +3775,7 @@ async function setUserBadges(uid, name, ids) {
     adminData.profiles.set(uid, np);
     pcache.set(uid, { ...(pcache.get(uid) || {}), ...np });
     await syncMods(uid, ids);
+    modLog("badges", uid, name, ids.map(id => BADGES[id]?.name || id).join(", ") || "none");
     toast("Badges saved.");
     renderAdmin(); renderListings();
   } catch (e) { alert("Couldn't save badges. " + friendlyError(e)); }
@@ -3828,8 +3915,172 @@ async function renderStatsTab(box) {
 
 async function adminUnban(uid, name) {
   if (!confirm(`Unban ${name}?`)) return;
-  try { await fb.F.deleteDoc(fb.F.doc(fb.db, "bans", uid)); adminData.bans.delete(uid); renderAdmin(); loadListings(true); }
+  try {
+    const b = fb.F.writeBatch(fb.db);
+    b.delete(fb.F.doc(fb.db, "bans", uid));
+    if (adminData.appeals?.has(uid)) b.delete(fb.F.doc(fb.db, "appeals", uid));
+    await b.commit();
+    adminData.bans.delete(uid); adminData.appeals?.delete(uid);
+    modLog("unban", uid, name, "");
+    renderAdmin(); loadListings(true);
+  }
   catch (e) { alert(friendlyError(e)); }
+}
+
+/* ============================================================
+   MODERATION & SAFETY
+   ============================================================ */
+let myBan = null, myAppeal = null;
+const myBanActive = () => !!myBan && (!myBan.until?.toMillis || myBan.until.toMillis() > Date.now());
+const todayNum = () => Math.floor(Date.now() / 86400000);
+// daily counters (reports, new listings): returns the next value to save, or null if today's limit is reached
+async function nextCount(coll, max) {
+  const ref = fb.F.doc(fb.db, coll, currentUser.uid);
+  let cur = null;
+  try { const d = await fb.F.getDoc(ref); cur = d.exists() ? d.data() : null; } catch (e) {}
+  const n = cur && cur.d === todayNum() ? cur.n + 1 : 1;
+  return n > max ? null : { ref, data: { d: todayNum(), n } };
+}
+// Discord names that pretend to be staff or official
+function looksOfficial(name) {
+  const n = String(name || "").toLowerCase().replace(/[._\s0-9]/g, "");
+  return /(admin|moderator|^mod|staff|official|support|kobo|drifttide|yuletide|herox?hero|hxh)/.test(n) || (reservedRe ? reservedRe.test(n) : false);
+}
+function isNewTrader(uid) {
+  const v = pcache.get(uid)?.since;
+  const ms = v?.toMillis ? v.toMillis() : v?.seconds ? v.seconds * 1000 : 0;
+  return ms > 0 && Date.now() - ms < 3 * 86400000;
+}
+// a short safety reminder before accepting an offer (first time, then once a month)
+function scamWarning() {
+  let last = 0;
+  try { const v = localStorage.getItem("hxh-scam-warn"); if (v === "never") return Promise.resolve(true); last = +v || 0; } catch (e) {}
+  if (Date.now() - last < 30 * 86400000) return Promise.resolve(true);
+  return new Promise(res => {
+    showDialog(`<div style="text-align:center;font-size:2.2rem">⚠️</div><h3 style="text-align:center;margin:4px 0 10px">Before you trade</h3>
+      <div class="notice-text" style="font-size:.98rem;line-height:1.55">
+      • Only trade inside Hero x Hero. Never "trade first, I'll pay after" outside the game.<br>
+      • Never give out your Meta, Steam or Discord password, or any login codes.<br>
+      • Nobody from this site or the Hero x Hero team will DM you asking for items or your account.<br>
+      • Check their profile first: trades completed, how long they've been here, and their listings.</div>
+      <label class="check" style="margin:10px 0"><input type="checkbox" id="scam-never"> Don't show this again</label>
+      <div class="row"><button class="cancel-btn" id="scam-no">Cancel</button><button class="add-btn" id="scam-ok">I understand</button></div>`, true);
+    $("scam-no").onclick = () => { closeDialog(true); res(false); };
+    $("scam-ok").onclick = () => {
+      try { localStorage.setItem("hxh-scam-warn", $("scam-never").checked ? "never" : String(Date.now())); } catch (e) {}
+      closeDialog(true); res(true);
+    };
+  });
+}
+// your own ban + appeal, on the Account page
+function banBoxHTML() {
+  if (!myBanActive()) return "";
+  const b = myBan, trade = b.level === "trade";
+  const until = b.until?.toMillis ? new Date(b.until.toMillis()).toLocaleString() : "";
+  return `<div class="recovery" style="border-color:#ff4d6d">
+    <label class="f" style="color:#ff6b81">🚫 Your account is ${trade ? "trade-banned" : "banned"}</label>
+    <p style="margin:4px 0">${b.reason ? `Reason: <b>${esc(b.reason)}</b><br>` : ""}${until ? `Ends: ${esc(until)}` : "This ban doesn't end on its own."}</p>
+    <p class="hint" style="margin:4px 0 8px">${trade ? "You can still browse, vote and enter giveaways, but you can't post, send offers, bump or report." : "You can still browse, but you can't post, send offers, report, vote, enter giveaways or change your profile."}</p>
+    ${myAppeal ? `<p style="margin:0">${myAppeal.status === "denied" ? "❌ Your appeal was denied." : "📝 Your appeal was sent. Staff will look at it."}</p>`
+      : `<label class="f" for="appeal-text">Think this is a mistake? Send one appeal</label>
+        <textarea id="appeal-text" rows="3" maxlength="500" style="width:100%;resize:vertical" placeholder="Explain what happened (you can only send one)"></textarea>
+        <button class="small-btn go" onclick="sendAppeal()">Send appeal</button><div class="msg" id="appeal-msg"></div>`}
+  </div>`;
+}
+async function sendAppeal() {
+  const text = $("appeal-text").value.trim().slice(0, 500);
+  const m = t => { $("appeal-msg").textContent = t; $("appeal-msg").className = "msg err"; };
+  if (text.length < 10) return m("Write a bit more so staff understand.");
+  const bad = checkText(text, "Appeal");
+  if (bad) return m(bad);
+  try {
+    await fb.F.setDoc(fb.F.doc(fb.db, "appeals", currentUser.uid), { name: String(currentUser.name).slice(0, 16), text, status: "open", at: fb.F.serverTimestamp() });
+    toast("📝 Appeal sent.");
+  } catch (e) { m("Couldn't send. " + friendlyError(e)); }
+}
+async function denyAppeal(uid, name) {
+  if (!(await askConfirm(`Deny ${name}'s appeal?`, "They stay banned and can't send another appeal for this ban."))) return;
+  try {
+    await fb.F.updateDoc(fb.F.doc(fb.db, "appeals", uid), { status: "denied" });
+    const a = adminData.appeals.get(uid); if (a) a.status = "denied";
+    modLog("deny appeal", uid, name, "");
+    renderAdmin();
+  } catch (e) { alert(friendlyError(e)); }
+}
+// everything staff do, for the admin's Mod log
+function modLog(action, target, targetName, detail) {
+  if (!fb || !currentUser) return;
+  fb.F.addDoc(fb.F.collection(fb.db, "modLog"), {
+    action: String(action).slice(0, 30), target: String(target || "").slice(0, 60), targetName: String(targetName || "").slice(0, 40),
+    detail: String(detail || "").slice(0, 200), by: currentUser.uid, byName: String(currentUser.name).slice(0, 16), at: fb.F.serverTimestamp()
+  }).catch(e => console.warn("mod log", e));
+}
+const LOG_ICONS = { "ban": "🔨", "trade ban": "🚫", "unban": "🔓", "warn": "⚠️", "remove listing": "🗑️", "delete forever": "💥", "clear reports": "🧹",
+  "random username": "🎲", "badges": "🏷️", "clear bio": "✂️", "deny appeal": "📝" };
+async function renderModLogTab(box) {
+  box.innerHTML = `<div class="notice">Loading…</div>`;
+  let docs = [];
+  try { const F = fb.F; docs = (await F.getDocs(F.query(F.collection(fb.db, "modLog"), F.orderBy("at", "desc"), F.limit(200)))).docs; }
+  catch (e) { box.innerHTML = `<div class="notice">Couldn't load. ${esc(friendlyError(e))}</div>`; return; }
+  if (adminCurrentTab !== "modlog") return;
+  const staff = [...new Set(docs.map(d => d.data().byName))];
+  box.innerHTML = `<p class="hint" style="margin-bottom:8px">The last 200 things staff did. Only you can see this.</p>
+    <select id="log-who" style="margin-bottom:10px"><option value="">Everyone</option>${staff.map(n => `<option>${esc(n)}</option>`).join("")}</select>
+    <div id="log-rows">${docs.length ? "" : `<div class="notice">Nothing yet</div>`}</div>`;
+  const draw = () => {
+    const who = $("log-who").value, rows = $("log-rows");
+    rows.innerHTML = "";
+    docs.map(d => d.data()).filter(x => !who || x.byName === who).forEach(x => {
+      const r = document.createElement("div");
+      r.className = "item";
+      r.innerHTML = `<div class="text"><div class="name">${LOG_ICONS[x.action] || "•"} <b>${esc(x.byName)}</b> ${esc(x.action)}${x.targetName ? ` · ${esc(x.targetName)}` : ""}</div>
+        <div class="sub" style="color:#7b8594">${ago(x.at)}${x.detail ? ` · ${esc(x.detail)}` : ""}</div></div>`;
+      if (x.target && /^[A-Za-z0-9]{20,40}$/.test(x.target) && adminData.users.some(u => u.id === x.target)) { r.style.cursor = "pointer"; r.onclick = () => openAdminUser(x.target); }
+      rows.appendChild(r);
+    });
+  };
+  $("log-who").onchange = draw;
+  draw();
+}
+// warnings (strikes): a pop-up for them + a strike on their record
+const WARN_REASONS = ["Spam", "Inappropriate content", "Scam attempt", "Harassment", "False reports", "Breaking trading rules", "Other"];
+function adminWarn(uid, name) {
+  const n = (adminData.strikes || []).filter(x => x.about === uid).length;
+  showDialog(`<h3 style="text-align:center">⚠️ Warn ${esc(name)}</h3>
+    <p class="hint" style="text-align:center">They have ${n} strike${n === 1 ? "" : "s"} now. At 3 strikes, the panel suggests a ban.</p>
+    <label class="f" for="warn-reason">Reason</label>
+    <select id="warn-reason">${WARN_REASONS.map(r => `<option>${r}</option>`).join("")}</select>
+    <label class="f" for="warn-text">Message (they'll see this in a pop-up)</label>
+    <textarea id="warn-text" rows="3" maxlength="300" style="width:100%;resize:vertical" placeholder="e.g. Please stop posting the same listing over and over."></textarea>
+    <div class="msg" id="warn-msg"></div>
+    <div class="row" style="margin-top:12px"><button class="cancel-btn" onclick="closeDialog()">Cancel</button><button class="add-btn" id="warn-go" style="background:#ff9f1c">Send warning</button></div>`);
+  $("warn-go").onclick = async () => {
+    const reason = $("warn-reason").value, text = $("warn-text").value.trim().slice(0, 300);
+    $("warn-go").disabled = true;
+    try {
+      const F = fb.F, b = F.writeBatch(fb.db);
+      const sref = F.doc(F.collection(fb.db, "strikes")), nref = F.doc(F.collection(fb.db, "notices"));
+      b.set(sref, { about: uid, reason, text, by: currentUser.uid, byName: String(currentUser.name).slice(0, 16), at: F.serverTimestamp() });
+      b.set(nref, { to: uid, warn: true, from: currentUser.name, seen: false, createdAt: F.serverTimestamp(),
+        text: `⚠️ Warning from staff (strike ${n + 1})\nReason: ${reason}${text ? "\n" + text : ""}\nMore strikes can lead to a ban.` });
+      await b.commit();
+      pushCall("/notify", { type: "notice", id: nref.id });
+      adminData.strikes.push({ id: sref.id, about: uid, reason, text, byName: currentUser.name, at: { toMillis: () => Date.now() } });
+      modLog("warn", uid, name, `${reason}${text ? ": " + text : ""}`.slice(0, 200));
+      closeDialog(); toast(`⚠️ ${name} was warned (strike ${n + 1}).`); renderAdmin();
+    } catch (e) { $("warn-go").disabled = false; $("warn-msg").textContent = friendlyError(e); }
+  };
+}
+// strikes + report accuracy, in the user view
+function userSafetyHTML(u) {
+  const strikes = (adminData.strikes || []).filter(x => x.about === u.id).sort((a, b) => (b.at?.toMillis?.() || 0) - (a.at?.toMillis?.() || 0));
+  const rs = reporterStats(u.id), bad = rs.down >= 3 && rs.down > rs.up * 2;
+  return `<h3>⚠️ Strikes (${strikes.length})</h3>
+    ${strikes.length >= 3 && !banActive(adminData.bans.get(u.id)) && can("banUsers") ? `<div class="staff-bar" style="margin-bottom:8px">${strikes.length} strikes. Consider a ban.</div>` : ""}
+    ${strikes.length ? strikes.map(x => `<div class="item"><div class="text"><div class="name">${esc(x.reason)}</div>
+      <div class="sub" style="color:#7b8594">${esc(x.byName || "?")} · ${ago(x.at)}${x.text ? ` · ${esc(x.text)}` : ""}</div></div></div>`).join("") : `<div class="empty">No strikes</div>`}
+    <h3>🚩 Reports they made</h3>
+    <p style="margin:4px 0 12px">✅ ${rs.up} right · ❌ ${rs.down} wrong · ⏳ ${rs.open} waiting${bad ? ` · <b style="color:#ff6b81">⚠️ Often reports wrongly</b>` : ""}</p>`;
 }
 
 /* ============================================================
@@ -4061,13 +4312,37 @@ async function deleteExpired(id) {
 const heroGroups = () => [...new Set(Object.values(CATEGORIES.Heroes.list).map(e => e.group))];
 const iconOf = it => { const e = CATEGORIES[it?.cat]?.list[it?.name]; return e ? imageFor(e, it.rarity, it) : ""; };
 const heroIconItem = g => CATEGORIES.Heroes.list[g] ? { cat: "Heroes", name: g, rarity: "Legendary", type: "Phantom", level: 1 } : null;
+// favorite hero is saved as "Rarity|Type|Name" (older profiles just have the hero name)
+function favItem(fav) {
+  if (!fav) return null;
+  if (!fav.includes("|")) return heroIconItem(fav);
+  const [rarity, type, name] = fav.split("|");
+  return cleanItems([{ cat: "Heroes", name, rarity, type, level: 1 }])[0] || null;
+}
+const favText = fav => { const it = favItem(fav); return !it ? "" : fav.includes("|") ? `${it.rarity} ${it.type} ${it.name}` : it.name; };
+function favPreviewHTML(fav) {
+  const it = favItem(fav), pic = it ? iconOf(it) : "";
+  return it ? `${pic ? `<img src="${esc(pic)}" alt="" style="width:40px;height:40px;border-radius:10px;vertical-align:middle;margin-right:8px">` : ""}<b>${esc(favText(fav))}</b>` : `<span class="hint">None picked</span>`;
+}
+function pickFav() {
+  openPicker("Pick your favorite hero", it => {
+    const c = cleanItems([it])[0];
+    if (!c || c.cat !== "Heroes") return;
+    $("my-fav").value = `${c.rarity}|${c.type}|${c.name}`.slice(0, 40);
+    $("fav-preview").innerHTML = favPreviewHTML($("my-fav").value);
+  }, "Heroes");
+}
+function clearFav() { $("my-fav").value = ""; $("fav-preview").innerHTML = favPreviewHTML(""); }
 function profileEditHTML() {
   const p = pcache.get(currentUser.uid) || {};
   return `<div class="recovery">
     <label class="f" for="my-bio">Profile bio</label>
     <textarea id="my-bio" rows="3" maxlength="150" style="width:100%;resize:vertical" placeholder="Tell traders about yourself (no contact info)">${esc(p.bio || "")}</textarea>
-    <label class="f" for="my-fav">Favorite hero</label>
-    <select id="my-fav" data-orig="${esc(p.fav || "")}"><option value="">None</option>${heroGroups().map(g => `<option ${p.fav === g ? "selected" : ""}>${esc(g)}</option>`).join("")}</select>
+    <label class="f">Favorite hero</label>
+    <input type="hidden" id="my-fav" value="${esc(p.fav || "")}" data-orig="${esc(p.fav || "")}">
+    <div id="fav-preview" style="margin:6px 0">${favPreviewHTML(p.fav || "")}</div>
+    <button class="small-btn go" type="button" onclick="pickFav()">🦸 Pick hero</button>
+    ${p.fav ? `<button class="small-btn" type="button" onclick="clearFav()">Remove</button>` : ""}
     <p class="hint">Shows on your public profile.</p>
     <button class="small-btn go" onclick="saveBio()">Save profile</button>
     <div class="msg" id="bio-msg"></div></div>`;
@@ -4090,6 +4365,7 @@ async function clearBio(uid) {
     await fb.F.updateDoc(fb.F.doc(fb.db, "profiles", uid), { bio: "" });
     const p = adminData.profiles.get(uid); if (p) p.bio = "";
     const c = pcache.get(uid); if (c) c.bio = "";
+    modLog("clear bio", uid, whoIs(uid), "");
     toast("Bio cleared."); renderAdmin();
   } catch (e) { alert(friendlyError(e)); }
 }
@@ -4288,6 +4564,7 @@ function renderEvents() {
     html += `<div class="ev-card" id="gw-${esc(g.id)}" style="border-color:#ff7af0"><h3>🎁 ${esc(g.title)}</h3>
       ${g.prize ? `<div class="l-ign">Prize: <b>${esc(g.prize)}</b></div>` : ""}
       <p class="hint" style="margin:4px 0 8px">${info}</p>
+      ${!closed && !inIt ? `<p class="hint" style="margin:-4px 0 8px;font-size:.82rem">${esc(giveawayRuleText(g))}</p>` : ""}
       ${g.winnerName ? `<div class="tax-box">🏆 Winner: ${esc(g.winnerName)}</div>`
         : closed ? "" : inIt ? `<button class="small-btn" data-leave="${esc(g.id)}">✓ You're entered · Leave</button>`
         : `<button class="small-btn go" data-enter="${esc(g.id)}">🎟️ Enter giveaway</button>`}
@@ -4333,6 +4610,8 @@ function giveawayPopup() {
   if (g.winnerName || closed) return showDialog(`${head}<p class="hint" style="text-align:center">${g.winnerName ? `🏆 Winner: <b>${esc(g.winnerName)}</b>` : "Entries are closed. The winner is coming soon!"}</p>
     <button class="cancel-btn" style="width:100%" onclick="closeDialog()">OK</button>`);
   if (MY_ENTRIES.has(g.id)) return toast("🎟️ You're already in this giveaway. Good luck!");
+  const why = currentUser ? giveawayBlock(g) : "";
+  if (why) return showDialog(`${head}<p style="text-align:center;margin:10px 0">${esc(why)}</p><button class="cancel-btn" style="width:100%" onclick="closeDialog()">OK</button>`);
   showDialog(`${head}
     ${ends ? `<p class="hint" style="text-align:center">Ends in ${fmtLeft(ends - Date.now()).replace(/ \d+s$/, "")}</p>` : ""}
     <p style="text-align:center;margin:10px 0">Want to enter this giveaway?${currentUser ? "" : "<br><span class='hint'>You'll need to log in first.</span>"}</p>
@@ -4363,8 +4642,19 @@ async function vote(i) {
     toast("🗳️ Vote saved!");
   } catch (e) { alert("Couldn't vote. " + friendlyError(e)); }
 }
+// accounts made after a giveaway started, or younger than its minimum age, can't enter (stops alt accounts)
+function giveawayBlock(g) {
+  const made = currentUser?.createdAt?.toMillis?.();
+  if (!g || !made) return "";
+  if (tsMs(g.createdAt) && made >= tsMs(g.createdAt)) return "Your account was made after this giveaway started, so it can't enter. This stops alt accounts.";
+  const need = (g.minDays || 0) * 86400000;
+  if (need && Date.now() - made < need) return `Your account must be at least ${g.minDays} day${g.minDays === 1 ? "" : "s"} old to enter this giveaway.`;
+  return "";
+}
+const giveawayRuleText = g => `Accounts made after this giveaway started can't enter${g.minDays ? `, and accounts must be at least ${g.minDays} day${g.minDays === 1 ? "" : "s"} old` : ""}.`;
 async function enterGiveaway(id, on) {
   if (!currentUser) { accountMode = "login"; toast("Log in to enter."); return showTab("account"); }
+  if (on) { const why = giveawayBlock(GIVEAWAYS.find(x => x.id === id)); if (why) return showDialog(`<h3 style="text-align:center">🎁 Can't enter</h3><p style="text-align:center">${esc(why)}</p><button class="cancel-btn" style="width:100%" onclick="closeDialog()">OK</button>`); }
   const ref = fb.F.doc(fb.db, "giveaways", id, "entries", currentUser.uid);
   try {
     if (on) await fb.F.setDoc(ref, { name: currentUser.name, at: fb.F.serverTimestamp() });
@@ -4551,7 +4841,8 @@ function editPoll(p, polls) {
   };
 }
 const gwFields = g => ({ title: g.title, prize: g.prize || "", active: !!g.active, open: g.open !== false, endsAt: g.endsAt || null,
-  winnerUid: g.winnerUid || "", winnerName: g.winnerName || "", createdAt: g.createdAt || fb.F.serverTimestamp(), ...(g.pickedAt ? { pickedAt: g.pickedAt } : {}) });
+  winnerUid: g.winnerUid || "", winnerName: g.winnerName || "", createdAt: g.createdAt || fb.F.serverTimestamp(), minDays: Number.isInteger(g.minDays) ? g.minDays : 0,
+  ...(g.pickedAt ? { pickedAt: g.pickedAt } : {}) });
 async function saveGiveaway(id, g) {
   try {
     const ref = id ? fb.F.doc(fb.db, "giveaways", id) : fb.F.doc(fb.F.collection(fb.db, "giveaways"));
@@ -4566,6 +4857,9 @@ function editGiveaway(g) {
     <input type="text" id="gw-title" maxlength="80" value="${esc(g?.title || "")}" placeholder="e.g. Thunderlord launch giveaway">
     <label class="f" for="gw-prize">Prize</label>
     <input type="text" id="gw-prize" maxlength="120" value="${esc(g?.prize || "")}" placeholder="e.g. Legendary Titan Thunderlord">
+    <label class="f" for="gw-min">Minimum account age</label>
+    <select id="gw-min">${[[0, "No minimum"], [1, "1 day"], [3, "3 days"], [7, "7 days"], [14, "14 days"], [30, "30 days"]].map(([v, t]) => `<option value="${v}" ${(g?.minDays || 0) === v ? "selected" : ""}>${t}</option>`).join("")}</select>
+    <p class="hint">Accounts made after the giveaway starts can never enter, so nobody can make alt accounts for extra chances.</p>
     <label class="f" for="gw-ends">Entries close (optional, your time)</label>
     <input type="datetime-local" id="gw-ends" value="${toLocalInput(tsMs(g?.endsAt))}">
     <label class="check" style="margin:10px 0 4px"><input type="checkbox" id="gw-active" ${!g || g.active ? "checked" : ""}> Show it on the site now</label>
@@ -4574,7 +4868,7 @@ function editGiveaway(g) {
   $("gw-save").onclick = () => {
     const title = $("gw-title").value.trim();
     if (!title) return ($("gw-msg").textContent = "Give it a title.");
-    saveGiveaway(g?.id, { ...(g || {}), title, prize: $("gw-prize").value.trim(), endsAt: fromLocalInput($("gw-ends").value), active: $("gw-active").checked });
+    saveGiveaway(g?.id, { ...(g || {}), title, prize: $("gw-prize").value.trim(), endsAt: fromLocalInput($("gw-ends").value), active: $("gw-active").checked, minDays: +$("gw-min").value || 0 });
   };
 }
 async function showEntries(g) {
