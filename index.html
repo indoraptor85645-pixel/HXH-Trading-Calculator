@@ -4564,7 +4564,7 @@ function renderEvents() {
     html += `<div class="ev-card" id="gw-${esc(g.id)}" style="border-color:#ff7af0"><h3>🎁 ${esc(g.title)}</h3>
       ${g.prize ? `<div class="l-ign">Prize: <b>${esc(g.prize)}</b></div>` : ""}
       <p class="hint" style="margin:4px 0 8px">${info}</p>
-      ${!closed && !inIt ? `<p class="hint" style="margin:-4px 0 8px;font-size:.82rem">${esc(giveawayRuleText(g))}</p>` : ""}
+      ${!closed && !inIt && giveawayRuleText(g) ? `<p class="hint" style="margin:-4px 0 8px;font-size:.82rem">${esc(giveawayRuleText(g))}</p>` : ""}
       ${g.winnerName ? `<div class="tax-box">🏆 Winner: ${esc(g.winnerName)}</div>`
         : closed ? "" : inIt ? `<button class="small-btn" data-leave="${esc(g.id)}">✓ You're entered · Leave</button>`
         : `<button class="small-btn go" data-enter="${esc(g.id)}">🎟️ Enter giveaway</button>`}
@@ -4646,12 +4646,13 @@ async function vote(i) {
 function giveawayBlock(g) {
   const made = currentUser?.createdAt?.toMillis?.();
   if (!g || !made) return "";
-  if (tsMs(g.createdAt) && made >= tsMs(g.createdAt)) return "Your account was made after this giveaway started, so it can't enter. This stops alt accounts.";
+  if (g.blockNew && tsMs(g.createdAt) && made >= tsMs(g.createdAt)) return "Your account was made after this giveaway started, so it can't enter. This stops alt accounts.";
   const need = (g.minDays || 0) * 86400000;
   if (need && Date.now() - made < need) return `Your account must be at least ${g.minDays} day${g.minDays === 1 ? "" : "s"} old to enter this giveaway.`;
   return "";
 }
-const giveawayRuleText = g => `Accounts made after this giveaway started can't enter${g.minDays ? `, and accounts must be at least ${g.minDays} day${g.minDays === 1 ? "" : "s"} old` : ""}.`;
+const giveawayRuleText = g => [g.blockNew ? "Accounts made after this giveaway started can't enter." : "",
+  g.minDays ? `Accounts must be at least ${g.minDays} day${g.minDays === 1 ? "" : "s"} old to enter.` : ""].filter(Boolean).join(" ");
 async function enterGiveaway(id, on) {
   if (!currentUser) { accountMode = "login"; toast("Log in to enter."); return showTab("account"); }
   if (on) { const why = giveawayBlock(GIVEAWAYS.find(x => x.id === id)); if (why) return showDialog(`<h3 style="text-align:center">🎁 Can't enter</h3><p style="text-align:center">${esc(why)}</p><button class="cancel-btn" style="width:100%" onclick="closeDialog()">OK</button>`); }
@@ -4841,7 +4842,7 @@ function editPoll(p, polls) {
   };
 }
 const gwFields = g => ({ title: g.title, prize: g.prize || "", active: !!g.active, open: g.open !== false, endsAt: g.endsAt || null,
-  winnerUid: g.winnerUid || "", winnerName: g.winnerName || "", createdAt: g.createdAt || fb.F.serverTimestamp(), minDays: Number.isInteger(g.minDays) ? g.minDays : 0,
+  winnerUid: g.winnerUid || "", winnerName: g.winnerName || "", createdAt: g.createdAt || fb.F.serverTimestamp(), minDays: Number.isInteger(g.minDays) ? g.minDays : 0, blockNew: !!g.blockNew,
   ...(g.pickedAt ? { pickedAt: g.pickedAt } : {}) });
 async function saveGiveaway(id, g) {
   try {
@@ -4859,7 +4860,7 @@ function editGiveaway(g) {
     <input type="text" id="gw-prize" maxlength="120" value="${esc(g?.prize || "")}" placeholder="e.g. Legendary Titan Thunderlord">
     <label class="f" for="gw-min">Minimum account age</label>
     <select id="gw-min">${[[0, "No minimum"], [1, "1 day"], [3, "3 days"], [7, "7 days"], [14, "14 days"], [30, "30 days"]].map(([v, t]) => `<option value="${v}" ${(g?.minDays || 0) === v ? "selected" : ""}>${t}</option>`).join("")}</select>
-    <p class="hint">Accounts made after the giveaway starts can never enter, so nobody can make alt accounts for extra chances.</p>
+    <label class="check" style="margin:8px 0 4px"><input type="checkbox" id="gw-blocknew" ${g?.blockNew ? "checked" : ""}> Block accounts made after the giveaway starts (stops alt accounts, but new players can't enter)</label>
     <label class="f" for="gw-ends">Entries close (optional, your time)</label>
     <input type="datetime-local" id="gw-ends" value="${toLocalInput(tsMs(g?.endsAt))}">
     <label class="check" style="margin:10px 0 4px"><input type="checkbox" id="gw-active" ${!g || g.active ? "checked" : ""}> Show it on the site now</label>
@@ -4868,7 +4869,7 @@ function editGiveaway(g) {
   $("gw-save").onclick = () => {
     const title = $("gw-title").value.trim();
     if (!title) return ($("gw-msg").textContent = "Give it a title.");
-    saveGiveaway(g?.id, { ...(g || {}), title, prize: $("gw-prize").value.trim(), endsAt: fromLocalInput($("gw-ends").value), active: $("gw-active").checked, minDays: +$("gw-min").value || 0 });
+    saveGiveaway(g?.id, { ...(g || {}), title, prize: $("gw-prize").value.trim(), endsAt: fromLocalInput($("gw-ends").value), active: $("gw-active").checked, minDays: +$("gw-min").value || 0, blockNew: $("gw-blocknew").checked });
   };
 }
 async function showEntries(g) {
