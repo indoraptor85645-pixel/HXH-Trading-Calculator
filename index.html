@@ -80,6 +80,25 @@
   /* anti image download: no long-press save, no drag (trade images still save) */
   img:not(.can-save) { -webkit-touch-callout: none; -webkit-user-drag: none; user-drag: none; -webkit-user-select: none; user-select: none; }
   #overlay { z-index: 320; }
+  #offer-overlay { z-index: 310; }
+  /* computer: Trading Hub uses the full width, listings in a grid */
+  @media (min-width: 900px) {
+    body.hub-wide .wrap { max-width: 1240px; }
+    body.hub-wide .wrap > :not(#page-hub), body.hub-wide #hub-on > :not(#hub-list), body.hub-wide #hub-off { max-width: 560px; margin-left: auto; margin-right: auto; }
+    body.hub-wide #hub-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 14px; align-items: start; }
+    body.hub-wide #hub-list .listing { margin: 0; }
+    body.hub-wide #hub-list .hub-more { grid-column: 1 / -1; }
+  }
+  /* phone: swipe through trades one at a time, like Shorts */
+  #swipe { position: fixed; inset: 0; z-index: 250; display: flex; flex-direction: column; background: linear-gradient(#0b1226, #070a16); }
+  #swipe[hidden] { display: none; }
+  .swipe-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; padding-top: max(10px, env(safe-area-inset-top)); }
+  .swipe-bar button { background: #232a38; color: #e6edf3; border: 0; border-radius: 999px; padding: 8px 14px; font-weight: 800; cursor: pointer; }
+  #swipe-count { color: #b4bcc8; font-weight: 700; }
+  #swipe-feed { flex: 1; overflow-y: auto; scroll-snap-type: y mandatory; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+  .swipe-page { height: 100%; box-sizing: border-box; scroll-snap-align: start; scroll-snap-stop: always; display: flex; flex-direction: column; justify-content: center; padding: 6px 12px 14px; }
+  .swipe-page .listing { margin: 0; max-height: 100%; overflow-y: auto; }
+  .swipe-tip { text-align: center; color: #7b8594; font-size: .8rem; margin-top: 8px; }
   /* event banner (Thunderlord) + lightning flashes */
   .ev-banner { position: relative; border-radius: 14px; overflow: hidden; margin: 0 0 16px; border: 2px solid #ffc83d; box-shadow: 0 0 18px rgba(52,150,255,.45); }
   .ev-banner img { display: block; width: 100%; height: auto; }
@@ -537,6 +556,7 @@
 
       <div class="panel popular" id="popular" hidden></div>
       <div id="hub-count" class="hint" style="text-align:center;margin-bottom:10px"></div>
+      <button class="add-btn" id="swipe-open" onclick="openSwipe()" hidden style="margin-bottom:12px">▶ Swipe through trades</button>
       <div id="hub-list"></div>
     </div>
   </section>
@@ -568,6 +588,10 @@
 </div>
 
 <!-- Send offer popup -->
+<div id="swipe" hidden>
+  <div class="swipe-bar"><button onclick="closeSwipe()" aria-label="Close">✕</button><span id="swipe-count"></span><button onclick="closeSwipe(true)">📄 List view</button></div>
+  <div id="swipe-feed"></div>
+</div>
 <div class="overlay" id="offer-overlay">
   <div class="modal" style="max-width:520px">
     <h3 id="offer-title">Send offer</h3>
@@ -1033,7 +1057,9 @@ function timeAgo(ms) {
 function showTab(name) {
   document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.tab === name));
   document.querySelectorAll(".page").forEach(p => p.hidden = p.id !== "page-" + name);
-  if (name === "hub") loadListings();
+  document.body.classList.toggle("hub-wide", name === "hub");
+  if (name !== "hub" && typeof closeSwipe === "function" && !$("swipe").hidden) closeSwipe();
+  if (name === "hub") loadListings().then(() => autoSwipe());
   if (name === "hub" || name === "calc") loadEvents();
   if (name === "account") loadInbox();
   window.scrollTo(0, 0);
@@ -2593,8 +2619,11 @@ function renderListings() {
   // same list as before (prices/names loading in) keeps your place; new filters start at the top
   const sig = shown.map(l => l.id).join(",");
   if (sig !== hubSig) { hubSig = sig; hubLast = 0; }
+  const changed = hubShown.map(l => l.id).join(",") !== sig;
   hubShown = shown;
   renderHubWindow();
+  $("swipe-open").hidden = !isPhone() || !hubShown.length;
+  if (!$("swipe").hidden) renderSwipe(changed);
 }
 
 /* Trading Hub shows 15 at a time, like Discord: scroll down for 15 more; past 30, the top 15 hide (scroll up to bring them back) */
@@ -2626,6 +2655,67 @@ function renderHubWindow() {
     }
   }, { rootMargin: "400px 0px" });
   box.querySelectorAll(".hub-more").forEach(el => hubObs.observe(el));
+}
+
+/* phone: one trade per screen, swipe up for the next (like Shorts) */
+const isPhone = () => window.matchMedia("(max-width: 760px)").matches;
+let hubView = null, swipeShown = 0, swipeObs = null, swipeAutoDone = false;
+try { hubView = localStorage.getItem("hxh-view"); } catch (e) {}
+function autoSwipe() {
+  $("swipe-open").hidden = !isPhone() || !hubShown.length;
+  return;   // swipe view only opens when they tap ▶ Swipe through trades (list view is the default)
+  swipeAutoDone = true;
+  openSwipe();
+}
+function openSwipe() {
+  hubView = "swipe";
+  try { localStorage.setItem("hxh-view", "swipe"); } catch (e) {}
+  $("swipe").hidden = false;
+  document.body.style.overflow = "hidden";
+  renderSwipe(true);
+}
+function closeSwipe(toList) {
+  $("swipe").hidden = true;
+  document.body.style.overflow = "";
+  if (swipeObs) { swipeObs.disconnect(); swipeObs = null; }
+  if (toList) toast("📄 List view. Tap ▶ Swipe through trades to switch back.");
+}
+function renderSwipe(reset) {
+  const feed = $("swipe-feed");
+  if ($("swipe").hidden) return;
+  if (!reset) {   // names/prices loaded: refresh the cards in place, keep your spot
+    feed.querySelectorAll(".swipe-page[data-id]").forEach(p => { const l = hubShown.find(x => x.id === p.dataset.id); if (l) { p.innerHTML = ""; p.appendChild(buildHubCard(l)); } });
+    return;
+  }
+  feed.innerHTML = ""; swipeShown = 0; feed.scrollTop = 0;
+  if (swipeObs) swipeObs.disconnect();
+  swipeObs = new IntersectionObserver(entries => {
+    entries.forEach(e => {
+      if (!e.isIntersecting) return;
+      const i = +e.target.dataset.i;
+      $("swipe-count").textContent = `${i + 1} / ${hubShown.length}`;
+      if (i >= swipeShown - 3) addSwipePages(15);   // load the next 15 before you get there
+    });
+  }, { root: feed, threshold: 0.6 });
+  if (!hubShown.length) {
+    feed.innerHTML = `<div class="swipe-page"><div class="notice">No trades match your filters.</div></div>`;
+    $("swipe-count").textContent = "0 / 0";
+    return;
+  }
+  addSwipePages(15);
+  $("swipe-count").textContent = `1 / ${hubShown.length}`;
+}
+function addSwipePages(n) {
+  const feed = $("swipe-feed");
+  hubShown.slice(swipeShown, swipeShown + n).forEach((l, k) => {
+    const p = document.createElement("div");
+    p.className = "swipe-page"; p.dataset.id = l.id; p.dataset.i = swipeShown + k;
+    p.appendChild(buildHubCard(l));
+    if (swipeShown + k === 0) p.insertAdjacentHTML("beforeend", `<div class="swipe-tip">Swipe up for the next trade ⬆</div>`);
+    feed.appendChild(p);
+    swipeObs?.observe(p);
+  });
+  swipeShown = Math.min(hubShown.length, swipeShown + n);
 }
 
 function buildHubCard(l) {
