@@ -1728,7 +1728,14 @@ function loadInbox() {
 const wishMatches = () => !currentUser ? [] : listings.filter(l => l.ownerId !== currentUser.uid && !isBlocked(l.ownerId)
   && !inbox.dismissed.includes(l.id) && l.offering.some(it => inbox.wishlist.some(w => wishHit(w, it))));
 const wishHit = (w, it) => w.cat === it.cat && w.name === it.name && (!w.rarity || w.rarity === it.rarity);
-const visibleReceived = () => inbox.received.filter(o => !isBlocked(o.fromUid));
+/* offers someone removed from their own inbox (saved on this device) */
+function hiddenOffers() { try { return JSON.parse(localStorage.getItem("hxh-hidden-offers") || "[]"); } catch (e) { return []; } }
+function hideOffer(o) {
+  const list = hiddenOffers().filter(id => id !== o.id); list.push(o.id);
+  try { localStorage.setItem("hxh-hidden-offers", JSON.stringify(list.slice(-300))); } catch (e) {}
+  renderInbox(); updateBadge(); toast("🗑️ Removed from your inbox.");
+}
+const visibleReceived = () => { const h = hiddenOffers(); return inbox.received.filter(o => !isBlocked(o.fromUid) && !h.includes(o.id)); };
 function updateBadge() {
   const b = $("acct-badge");
   if (!currentUser) { b.hidden = true; return; }
@@ -1823,6 +1830,7 @@ function offerCard(o, received) {
     btn("Decline", "danger", () => respondOffer(o, false));
   }
   if (received && o.status === "accepted" && listing && !listing.traded && !listing.deleted && listing.ownerId === currentUser.uid) btn("✅ Mark listing as traded", "", () => markTraded(listing.id));
+  if (received && o.status !== "pending") btn("🗑️ Remove", "danger", () => hideOffer(o));
   if (!received && o.status !== "accepted") btn(o.status === "pending" ? "Cancel offer" : "Remove", "danger", () => cancelOffer(o));
   return card;
 }
