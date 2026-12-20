@@ -1764,15 +1764,32 @@ function renderInbox() {
   items.forEach(o => list.appendChild(offerCard(o, inboxTab === "received")));
 }
 
+/* listings that offers point to but aren't loaded in the hub (ended, expired, or not opened yet) */
+const offerListings = {};   // id -> listing, null (gone) or "loading"
+let offerListingsT = null;
+function offerListing(id) {
+  const live = listings.find(l => l.id === id);
+  if (live) return live;
+  const c = offerListings[id];
+  if (c !== undefined) return c === "loading" ? null : c;
+  offerListings[id] = "loading";
+  fb.F.getDoc(fb.F.doc(fb.db, "listings", id)).then(d => {
+    offerListings[id] = d.exists() ? { id, ...d.data(), offering: cleanItems(d.data().offering || []) } : null;
+  }).catch(() => { offerListings[id] = null; }).finally(() => {
+    clearTimeout(offerListingsT); offerListingsT = setTimeout(renderInbox, 150);
+  });
+  return null;
+}
 function offerCard(o, received) {
   const its = cleanItems(o.items || []);
-  const listing = listings.find(l => l.id === o.listingId);
+  const listing = offerListing(o.listingId);
+  const ended = !listings.some(l => l.id === o.listingId);
   const otherName = received ? o.fromName : o.toName;
   const otherUid = received ? o.fromUid : o.toUid;
   const card = document.createElement("div");
   card.className = "listing";
   let feeLine = "";
-  if (listing) {
+  if (listing && listing.offering) {
     const give = totalTax(its), get = totalTax(listing.offering);
     if (give != null && get != null) {
       const f = received ? tradeFees(get, give) : tradeFees(give, get);
@@ -1788,22 +1805,24 @@ function offerCard(o, received) {
       <span class="l-ago">${o.createdAt?.toMillis ? timeAgo(o.createdAt.toMillis()) : ""}</span>
     </div>
     <div class="l-ign"><span class="chip ${o.status}">${OFFER_STATUS[o.status] || o.status}</span>
-      ${listing ? "" : `<span style="color:#7b8594"> · listing ended</span>`}</div>
+      ${ended ? `<span style="color:#7b8594"> · listing ended</span>` : ""}</div>
     <div class="l-label"><span>${received ? "They give you" : "You give"}</span><span>${coin(totalTax(its))}</span></div>
     <div class="items o-give"></div>
-    ${listing ? `<div class="l-label"><span>${received ? "For your listing" : "For their listing"}</span><span>${coin(totalTax(listing.offering))}</span></div><div class="items o-for"></div>` : ""}
+    ${listing && listing.offering ? `<div class="l-label"><span>${received ? "For your listing" : "For their listing"}</span><span>${coin(totalTax(listing.offering))}</span></div><div class="items o-for"></div>`
+      : offerListings[o.listingId] === "loading" ? `<div class="hint" style="margin:8px 0">Loading what it's for…</div>`
+      : `<div class="hint" style="margin:8px 0">The listing this was for was deleted, so its items can't be shown.</div>`}
     ${feeLine}${contact}
     <div class="l-actions"></div>`;
   wireNames(card);
   renderItems(card.querySelector(".o-give"), its, null, "");
-  if (listing) renderItems(card.querySelector(".o-for"), listing.offering, null, "");
+  if (listing && listing.offering) renderItems(card.querySelector(".o-for"), listing.offering, null, "");
   const a = card.querySelector(".l-actions");
   const btn = (text, cls, fn) => { const b = document.createElement("button"); b.className = "small-btn " + cls; b.textContent = text; b.onclick = fn; a.appendChild(b); };
   if (received && o.status === "pending") {
     btn("Accept", "go", () => respondOffer(o, true));
     btn("Decline", "danger", () => respondOffer(o, false));
   }
-  if (received && o.status === "accepted" && listing && listing.ownerId === currentUser.uid) btn("✅ Mark listing as traded", "", () => markTraded(listing.id));
+  if (received && o.status === "accepted" && listing && !listing.traded && !listing.deleted && listing.ownerId === currentUser.uid) btn("✅ Mark listing as traded", "", () => markTraded(listing.id));
   if (!received && o.status !== "accepted") btn(o.status === "pending" ? "Cancel offer" : "Remove", "danger", () => cancelOffer(o));
   return card;
 }
